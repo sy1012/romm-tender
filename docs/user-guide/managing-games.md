@@ -28,6 +28,18 @@ When you open a RomM game in the Steam Library, you'll see the Tender panel belo
   for.
 - **Action buttons** — Download, Pause/Resume, Uninstall, Cancel, or Refresh Metadata depending on state
 
+**Coming soon:** **on the desktop client's game page** the **Last Played**, **Playtime** and **Space Required** cells
+stand beside the Play button, with a **BIOS** cell where required BIOS files are missing, an **Achievements** cell for
+games RetroAchievements knows, and one more: **Save Sync** says when the game's saves last synced, or what is keeping
+them from it. Playtime reads as on Steam's own game pages: **Play Time**, in minutes up to two hours and in hours from
+there, and no cell for a game with none. Below the play row, the **Emulation** card lets you pick or unpin an emulator
+for the game and check, download, replace or delete its BIOS files, and the **Saves** card lets you sync saves, confirm
+or switch slots, create or delete a slot, copy a save to another slot, restore an older version or delete local saves —
+and pressing **BIOS** or **Save Sync** in the play row scrolls straight to its card. Below Saves in the right column,
+the **Achievements** card previews recent unlocks and progress (or the achievement count and a short status note when
+progress is unavailable, such as when no RetroAchievements username is set in RomM), and pressing a preview row, **Show
+all**, or **Achievements** in the play row opens a searchable dialog of every achievement for the game.
+
 Below the play row stand the panel's tabs — **GAME INFO**, **ACHIEVEMENTS**, **SAVES**, **BIOS**, **UPDATES & DLC** and
 **ARTWORK** — on Steam's own tab row, the one a Steam game's page has. **ACHIEVEMENTS** is there for a game
 RetroAchievements knows; **SAVES** is there with save sync on or off ([Save Sync](save-sync.md#with-save-sync-off));
@@ -363,6 +375,10 @@ already-installed copy of the game is never removed, so cancelling a re-download
 leaves your existing install intact. If the cancel happens to land just as the download finishes, the game is kept as
 **Installed** rather than torn down.
 
+While a download runs, its file ends in `.tender-partial`. If Tender is stopped before the download is done, the next
+start removes that file — and only files with that ending, so a `.tmp` file that belongs to a game stays. An older
+version of Tender named these files `.tmp`; one it left behind right before the update stays where it is.
+
 A game RomM has **no file** for — its file has left RomM's disk, or it is a physical game — cannot be downloaded. When
 the last sync saw that, the button reads _"No file on RomM"_ and is greyed out. Tender also asks RomM when a download
 starts, so a file that left since the last sync starts nothing either, and a notification says _"No file on RomM"_. If
@@ -374,16 +390,38 @@ settings `~/retrodeck/roms/gba/`, or the same folder on the drive you moved Retr
 folder if it is not there yet, as ES-DE would; it never creates the ROM folder above it.
 
 **A game's system is your emulator source's answer.** Which system — and so which folder — a platform's games belong to
-is asked of the emulator source, with the ids RomM holds for the platform; Tender keeps no table of platforms of its
-own. A download, and everything about where one would land, asks RetroDECK; the game's page and the platform's page ask
-the source that answers, which is RetroDECK while it is switched on. Where _source_ has no system for the platform,
-**Download** is refused and the pages say **"_Source_ has no system for _platform_, so Tender cannot download its
-games."**; where the platform's only systems are switched off in _source_, they say **"System _system_ is switched off
-in _source_."** A platform's BIOS downloads are not refused: they land in Tender's firmware store and are linked once a
-source has a system for the platform ([Where downloads go](bios-management.md#where-downloads-go)). A game you already
-installed keeps the system it was downloaded under, and the buttons on its **BIOS** tab fetch and link the files for
-that system. Where several systems fit one platform — SNES is `sfc`, `snes` and `snesna` in RetroDECK — Tender takes the
-one named like the platform (`snes`); the platform's page names it.
+is asked of the emulator source, with the platform's slug in RomM and the folder the game lies in on RomM — two folders
+that share a slug, such as `megadrive` and `megadrivejp` under `genesis`, can be two systems; Tender keeps no table of
+platforms of its own. A download, and everything about where one would land, asks RetroDECK; the game's page and the
+platform's page ask the source that answers, which is RetroDECK while it is switched on. Where the platform has no
+system to use, **Download** is refused and the pages say which case holds:
+
+- **"Tender cannot match _platform_ to a system yet, so it cannot download its games."** — neither the platform's slug
+  nor its folder is one Tender's emulator knowledge knows.
+- **"RomM's slug "_slug_" and folder "_folder_" point to different systems, so Tender cannot match _platform_ to a
+  system."** — the platform's folder in RomM is named after another system than its slug; renaming the folder in RomM
+  resolves it.
+- **"_Source_ has no system for _platform_, so Tender cannot download its games."** — no system of the source's frontend
+  is the platform.
+- **"_Source_ has a system for _platform_ (_system_), but it is not set up on this machine, so Tender cannot download
+  its games."** — the frontend knows the system, and your installation does not have it.
+- **"System _system_ is switched off in _source_."** — none of the platform's systems is switched on in the source, and
+  this one is switched off there.
+
+Where the emulator source's own list of systems could not be read, **Download** is refused for that, and the pages say
+**"_Source_ has not been set up yet, so Tender cannot download its games."**, **"_Source_: ES-DE's systems file is
+broken, so Tender cannot download its games."** or **"_Source_'s emulator list cannot be read yet, so Tender cannot
+download its games."**
+
+Where the platform's slug and folder leave several systems of the source — RetroDECK keeps `mark3` and `mastersystem`
+for the Master System — Tender picks none of them: until downloads land in Tender's own library, **Download** is
+refused, and the pages say **"_Source_ has several systems for _platform_ (_systems_), so Tender cannot download its
+games yet."** Where those systems answer alike — the same emulators, the same BIOS files — the pages show their shared
+emulator list and BIOS table. The platform's games are linked into no frontend folder, and a game's page says under
+**Play**: **"_Source_ has several systems for _platform_ (_systems_), and Tender links its games into none of them."** A
+platform's BIOS downloads are not refused: they land in Tender's firmware store and are linked into none of its systems,
+and the BIOS table says so ([Where downloads go](bios-management.md#where-downloads-go)). A game you already installed
+keeps the system it was downloaded under, and the buttons on its **BIOS** tab fetch and link the files for that system.
 
 **A download needs RetroDECK.** **Download** is refused, saying why, while RetroDECK is not installed (**Downloads need
 RetroDECK, which is not installed.**), while it is switched off in **Settings › Emulator sources** (**Downloads need
@@ -524,6 +562,10 @@ When both are on your device — the zip and an unpacked folder — each gets a 
 second, and nothing is deleted until you have chosen **Download Instead** in both: **Cancel** in the second dialog
 leaves both copies as they are, including the one you already agreed to replace.
 
+**Coming soon:** **on the desktop client's game page** the download button behaves the same way: it reads **USE EXISTING
+FILES**, and this dialog — and every other one in this section and the next — opens there with the same choices and the
+same words. Pressing **Escape** or clicking outside a dialog is the same as **Cancel**.
+
 ### When the same game is on your device under a different name
 
 Your copy is rarely named the way your server names it. `Example Quest - Second Journey (U).zip` and
@@ -629,6 +671,10 @@ finishes, and the answer you gave covers it. Resume is only refused if something
 location in the meantime — Tender says so rather than deleting it, since you were never shown that content. Cancel the
 download and start again to see the dialog for what is there now.
 
+**Coming soon:** **on the desktop client's game page** a download in progress shows its progress where the Play button
+is, with **Pause** or **Resume** beside it where the download can be resumed, and **Cancel**; during the **Extracting…**
+phase neither shows, and a spinner stands where **Cancel** was.
+
 ### Multi-Disc and Multi-File Games
 
 Some games ship as more than one file — multi-disc PS1 titles, a BIN+CUE pair. RomM downloads these as a single ZIP,
@@ -699,24 +745,22 @@ Not every download is something an emulator starts as it is. A few titles are di
 commonly a PS3 game shipped as a `.pkg` (plus a `.rap` licence file), where the game stays sealed inside the package
 until an emulator installs it; Tender installs such a PS3 game into RPCS3 by itself
 ([below](#psn-packages-are-installed-into-rpcs3)), and the sentences here are for one it could not install. A disc rip
-can arrive as raw `.bin` tracks with no `.cue` or `.gdi` beside them, which is not a file the system starts from. And a
-file one emulator of a system does not take, another may.
+can arrive as raw `.bin` tracks with no `.cue` or `.gdi` beside them, which is not something every emulator starts. And
+a file one emulator of a system does not take, another may.
 
 Whenever a game's page opens, Tender asks whether its file starts with the emulator the game starts with. Where it does
 and nothing about it is in doubt, nothing is said; otherwise the answer stands under the **Play** button:
 
 - **"This game has to be installed in RPCS3 Game Serial (Standalone) first."** — the file is a package to install in the
   emulator named, before anything starts it. **Play** is off.
-- **"track03.bin is not the file Sega Dreamcast starts from; it starts from .cdi, .chd, .cue, …"** — the download holds
-  no file the system starts. **Play** is off.
 - **"Azahar (Standalone) does not start .zip; other emulators of this system do. Choose another emulator in the emulator
   menu."** — **Play** is off until you do.
-- **"RPCS3 Shortcut (Standalone) cannot start a game installed as a folder. RPCS3 Directory (Standalone) or RPCS3 ISO
-  (Standalone) can — choose one in the emulator menu."** — where the emulator's own reading of the game says why it
-  cannot start it, the sentence says so: a folder it does not take, nothing in the folder for it to start, a file that
-  is neither a disc image nor a game program, a disc game whose disc cannot be mounted, or an encrypted disc image
-  without its key file. **Play** is off. Where Tender cannot start that emulator yet either, this reason is still the
-  one said.
+- **"RPCS3 Directory (Standalone) cannot start this game: it is a disc game, and no PS3_GAME folder above it has a valid
+  PS3_DISC.SFB beside it."** — where the emulator's own reading of the game says why it cannot start it, the sentence
+  says so: nothing in the folder for it to start, a file that is neither a disc image nor a game program, a disc game
+  whose disc cannot be mounted, or an encrypted disc image without its key file. Where other emulators of the system are
+  known to start the game, the sentence names them for you to choose in the emulator menu. **Play** is off. Where Tender
+  cannot start that emulator yet either, this reason is still the one said.
 - **"Beetle PSX cannot start Game.cue: Game (Track 2).bin is missing."** — for a disc game started from a `.cue`,
   `.ccd`, `.gdi` or `.m3u`, or a disc image, the emulator's own opening of its files was followed, and the sentence
   names the file it stops on: a file that is missing, a track or a cue sheet or playlist it refuses, a file that is not
@@ -730,9 +774,10 @@ and nothing about it is in doubt, nothing is said; otherwise the answer stands u
   with the emulator in effect, and the reason says what is missing: how ES-DE starts it could not be read, it starts
   through a `.desktop` file, a file its command reads in could not be read, its command names no program, where its
   games are kept could not be established, its command is longer than can be read, which ES-DE build the source ships
-  could not be read, what it needs from RetroDECK's start could not be read or is not known yet, or the folder it starts
-  in could not be placed. Where the emulator's own reading of the game refuses it too, that sentence comes first.
-  **Play** is off; choose another emulator in the emulator menu, whose rows say the same of each emulator.
+  could not be read, what it needs from RetroDECK's start could not be read or is not known yet, the folder it starts in
+  could not be placed, _Source_ has several systems for _platform_ and names none of them, or the source does not list
+  this game's system. Where the emulator's own reading of the game refuses it too, that sentence comes first. **Play**
+  is off; choose another emulator in the emulator menu, whose rows say the same of each emulator.
 - **"Whether _emulator_ is installed could not be established: _cause_."** — the emulator source gives no command for an
   emulator whose installation it cannot establish, so Tender cannot start it. **Play** is off; the emulator menu marks
   the same emulator "installation not established".
@@ -742,14 +787,27 @@ and nothing about it is in doubt, nothing is said; otherwise the answer stands u
 - **"No emulator starts this game."** — no emulator is in effect for the game. **Play** is off.
 - **"ES-DE leaves _placeholder_ unfilled in this command."** — the command starts, with a placeholder ES-DE does not
   fill in left as it is written. **Play** stays on.
-- **"Whether Game.sfc starts cannot be established: …"** — the emulator source could not answer, with the reason.
-  **Play** stays on.
+- **"Whether Game.sfc starts cannot be established: …"** — the emulator source could not answer, with the reason; where
+  it gives none, the sentence ends after "established". **Play** stays on.
+- **"Whether _emulator_ starts this game cannot be established: _Source_ has several systems for _platform_ and names
+  none of them."** — several systems fit the game's platform and answer it differently, so the emulator source names
+  none of them for the question. **Play** stays on.
+- **"ES-DE would not list track03.bin under this name; it lists files ending in .cdi, .chd, .cue, …"** — whether the
+  emulator starts the file is its own answer, but ES-DE's game list would not show the file under its name. **Play**
+  stays on.
+- **"Gambatte does not list .txt among the files it takes, but would be handed the file all the same."** — the emulator
+  does not claim that kind of file, and it would get it anyway; it follows the sentence that whether the game starts
+  cannot be established. **Play** stays on.
+- **"Whether _emulator_ can reach _file_ inside _Source_'s sandbox could not be established."** — the game lies where
+  the emulator source's sandbox may not let the emulator see it. **Play** stays on.
 - **"What is inside Game.zip was not read, …"** — the file is an archive the emulator opens, and whether it holds a game
   it starts was not read. **Play** stays on.
 - **"Whether RPCS3 Directory (Standalone) starts this game cannot be established: …"** — nothing is known to stand in
   the way, but the answer could not follow the start all the way, and the sentence says where it stopped: the folder was
   not found, whether a disc image is encrypted or its key file fits could not be checked, the emulator's version decides
-  whether it reads that kind of file, or a file a disc game opens could not be checked. **Play** stays on.
+  whether it reads that kind of file, a file a disc game opens could not be checked, or how it takes a game installed as
+  a folder was not checked. Nothing then says the game can start: a file it would go on without reads **"Whether
+  _emulator_ starts this game cannot be established; it would go on without _file_: …"**. **Play** stays on.
 - **"Whether _emulator_ reads _.ext_ files is not established."** — nobody has established which files the emulator
   reads. **Play** stays on.
 
@@ -766,7 +824,7 @@ where not, why. Every emulator stays choosable meanwhile.
 
 **Your download is kept.** The files stay on disk where the ROM would normally live, and **Uninstall** works as usual —
 because installing the package by hand in the emulator is exactly what you would do next. See
-[the troubleshooting entry](troubleshooting.md#the-download-has-no-launchable-file) for how.
+[the troubleshooting entry](troubleshooting.md#the-download-has-to-be-installed-first) for how.
 
 ### PSN packages are installed into RPCS3
 
@@ -799,9 +857,14 @@ by hand in RPCS3 (**File → Install Packages/Raps/Edats**), or uninstall and do
 PS3 folder downloaded before this version is renamed so once, when Tender next starts; a folder whose new name is
 already taken keeps its name. Where the download holds the game one folder deeper — `<game>.ps3` holding just one
 folder, with `PS3_GAME` inside that — the inner folder becomes `<game>.ps3` itself; a download already on the device is
-fixed so once, when Tender next starts. Where anything else lies beside that inner folder, nothing is moved: with RPCS3
-Shortcut, RetroDECK's default, the game's page says it cannot start a game installed as a folder, and with RPCS3
-Directory or RPCS3 ISO that it finds nothing to start in the folder.
+fixed so once, when Tender next starts. Where anything else lies beside that inner folder, nothing is moved.
+
+Tender asks about a PS3 game kept as a folder by its `EBOOT.BIN`, and where the answer names the folder RPCS3 mounts as
+the disc — the one holding `PS3_DISC.SFB`, wherever it lies inside `<game>.ps3` — RPCS3 gets that folder. With RPCS3
+Directory or RPCS3 ISO the game's page says the game starts, with the line "ES-DE would not list EBOOT.BIN under this
+name" under **Play**: ES-DE's own game list shows the folder, not the file. With RPCS3 Shortcut, RetroDECK's default,
+the answer names no folder, and **Play** is off with "Tender cannot start RPCS3 Shortcut (Standalone) yet: what it needs
+from RetroDECK's start is not known yet." Choose RPCS3 Directory in the emulator menu to play it.
 
 ## Picking a Disc for Multi-Disc Games
 
@@ -837,12 +900,16 @@ so you'll never be offered a disc image the emulator can't open.
 The selected disc is **saved**, and it survives the things that would otherwise reset it:
 
 - **A library re-sync** never changes your pick.
-- **Uninstalling and re-downloading** the game restores it — the choice is remembered against the game, not the
+- **Uninstalling and re-downloading** the game restores it — the choice is remembered against the version, not the
   downloaded files, so a reinstall re-applies it automatically.
 - A **RetroDECK path migration** (moving your RetroDECK home) keeps it too.
 
 If the specific disc you pinned ever goes missing (for example a partial re-download), the game quietly falls back to
 the default disc rather than failing to launch.
+
+Each [version](#versions) of a game keeps its own pick. After a version switch the dropdown shows the discs and the pick
+of the version now bound — or disappears, where that version has a single disc or is not downloaded — and a disc you
+pick from then on is the one that version starts with.
 
 ### Where it applies
 
@@ -869,17 +936,27 @@ To remove a downloaded ROM file:
 This only removes the ROM file — the Steam shortcut, artwork, and metadata are preserved. A game's updates and DLC
 downloaded into its folder go with it ([A game's updates and DLC](#a-games-updates-and-dlc)).
 
-Tender deletes only inside the ROM folder RetroDECK names for the game's system, whether RetroDECK is switched on or off
-— where that folder is a link to another drive, on that drive — so an uninstall needs RetroDECK: without it,
-**Uninstall** says **Uninstalling needs RetroDECK, which is not installed.**, and where RetroDECK names no ROM folder,
-**RetroDECK names no ROM folder, so Tender cannot uninstall this game.** The same holds for **Uninstall all ROM files**
-and for replacing a copy already on your device. Where finding RetroDECK, or asking it about its folders, failed with an
-error, they say **RetroDECK's folders could not be established, so Tender downloads into and removes from none of
-them.** Where only the question about one system's folder failed, that sentence stops the uninstall of that system's
-games alone; **Uninstall all ROM files** removes every other system's. A file recorded outside its system's folder is
-never deleted. A PS3 game installed into RPCS3 from a package is the one exception: it lives in RPCS3's own drive, and
-**Uninstall** asks first, then removes only the game's folder there — never anything else in RPCS3's drive, its saves
-included ([PSN packages are installed into RPCS3](#psn-packages-are-installed-into-rpcs3)).
+A game in RetroDECK's folder is deleted only inside the ROM folder RetroDECK names for its system, whether RetroDECK is
+switched on or off — where that folder is a link to another drive, on that drive — so uninstalling it needs RetroDECK:
+without it, **Uninstall** says **Uninstalling needs RetroDECK, which is not installed.**, and where RetroDECK names no
+ROM folder, **RetroDECK names no ROM folder, so Tender cannot uninstall this game.** The same holds for such a game
+under **Uninstall all ROM files**, which still removes the games kept in Tender's library, and for replacing a copy
+already on your device. Where finding RetroDECK, or asking it about its folders, failed with an error, they say
+**RetroDECK's folders could not be established, so Tender downloads into and removes from none of them.** Where only the
+question about one system's folder failed, that sentence stops the uninstall of that system's games alone; **Uninstall
+all ROM files** removes every other system's. A file recorded outside its system's folder is never deleted.
+
+A game kept in Tender's own library is deleted only inside its platform's folder there,
+`<Tender's folder>/roms/<the platform's folder in RomM>/`, and needs no RetroDECK. While Tender's folder cannot be
+reached — its drive not connected, the folder missing or not writable — or your settings name another folder as
+Tender's, **Uninstall** says why and deletes nothing; **Uninstall all ROM files** removes the other games and names the
+ones that wait. A game in the library that has not been synced since Tender started recording each game's platform
+folder says **Tender does not know this game's platform folder in RomM yet, so it cannot tell where its files may be
+removed. Sync the library, then try again.** A file recorded outside its platform's folder is never deleted.
+
+A PS3 game installed into RPCS3 from a package is the one exception: it lives in RPCS3's own drive, and **Uninstall**
+asks first, then removes only the game's folder there — never anything else in RPCS3's drive, its saves included
+([PSN packages are installed into RPCS3](#psn-packages-are-installed-into-rpcs3)).
 
 This applies to files you told Tender to [use from your device](#when-the-game-is-already-on-your-device) as well: once
 they are the installed copy, **Uninstall** deletes them exactly as it would a downloaded one. Tender has one kind of
@@ -893,6 +970,10 @@ both entry points: **Uninstall all ROM files** on Data Management claims every g
 refused while a single uninstall is running, and a single uninstall is refused while the bulk run holds that game. If
 Tender's backend restarts or the Deck shuts down mid-removal, the next uninstall of that game picks up where the
 interrupted one stopped.
+
+**Coming soon:** **on the desktop client's game page** **Uninstall** is in the menu the arrow beside **PLAY** opens. The
+arrow takes no press while you switch to another version, or while another version of the game is still being
+uninstalled.
 
 ## When a Downloaded Game's File Is Missing
 
@@ -1024,7 +1105,11 @@ now, that image then becomes the one of the game RomM's id points to. An image t
 
 When SteamGridDB refuses your API key, **Refresh Artwork** says "SteamGridDB refused the API key — check it in
 Settings"; when SteamGridDB is rate-limiting requests, it says that instead. Opening a game's page stays quiet about
-both. When the RomM cover could not be updated, the same message says why, after the SteamGridDB result.
+both. When the RomM cover could not be updated, the same message says why, after the SteamGridDB result. When the
+connection to Tender's backend is lost while the artwork is being applied, **Refresh Artwork** says "Failed to refresh
+artwork: the connection to Tender's backend was lost.", and a change of SteamGridDB game in the ARTWORK tab says the
+same with "Failed to apply artwork"; where Tender was restarted under the panel, both say what to do about that instead,
+and where the backend failed in any other way, both say only that the refresh or the apply failed.
 
 The full set of per-game actions — refresh artwork, refresh metadata, sync save files, delete local saves, and uninstall
 — is available from the RomM Actions menu in the game detail panel. BIOS files are downloaded from the game's **BIOS**

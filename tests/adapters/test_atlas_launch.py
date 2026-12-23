@@ -8,10 +8,12 @@ machine through the same reading.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from _atlas_machines import asked_launch_command, vector_named
 from _vendor.atlas import (
     AVAILABILITY_NOT_INSTALLED,
     AVAILABILITY_STARTABLE,
@@ -36,6 +38,10 @@ from _vendor.atlas import (
     CAVEAT_LAUNCH_ENVIRONMENT_UNREAD,
     CAVEAT_LAUNCHER_SCRIPT_UNPINNED,
     KIND_STANDALONE,
+    RESOLUTION_AMBIGUOUS,
+    RESOLUTION_CONFLICT,
+    RESOLUTION_UNANIMOUS,
+    RESOLUTION_UNKNOWN,
     VARIANT_APPIMAGE,
     VARIANT_FLATPAK,
     VARIANT_NATIVE,
@@ -43,7 +49,10 @@ from _vendor.atlas import (
     EnvironmentVariable,
     LaunchCommand,
     LaunchProgram,
+    SystemCandidate,
+    SystemResolution,
     WorkingFolder,
+    translate,
 )
 from _vendor.atlas.esde import EmulatorSpec
 from _vendor.atlas.installations import EmulatorEntry, LaunchCommandAnswer
@@ -52,7 +61,8 @@ from _vendor.atlas.placement import Caveat
 
 from adapters.atlas_launch import AtlasLaunchAdapter, read_start
 from adapters.emulator_sources import EmulatorSourcesAdapter
-from domain.emulator_commands import NOT_ESTABLISHED_NO_FIND_RULE, NOT_INSTALLED
+from domain.emulator_commands import NOT_ESTABLISHED_FIND_RULES_UNREAD, NOT_ESTABLISHED_NO_FIND_RULE, NOT_INSTALLED
+from domain.launchability import STARTS, Launchability
 from domain.start_command import (
     COMMAND_TOO_LONG,
     COMMAND_UNREAD,
@@ -66,6 +76,8 @@ from domain.start_command import (
     NO_PROGRAM,
     PLACEHOLDER_UNFILLED,
     ROM_ROOT_UNKNOWN,
+    SYSTEM_UNKNOWN,
+    SYSTEMS_SEVERAL,
     StartCommand,
     StartNote,
     StartRefused,
@@ -292,6 +304,47 @@ class TestARefusedCommand:
     def test_each_refusal_reads_as_its_reason(self, code, reason):
         assert read_start(_answer(None, _caveat(code))) == StartRefused(reason)
 
+    @pytest.mark.parametrize(
+        ("status", "reason"),
+        [
+            (RESOLUTION_UNKNOWN, SYSTEM_UNKNOWN),
+            (RESOLUTION_CONFLICT, SYSTEM_UNKNOWN),
+            (RESOLUTION_AMBIGUOUS, SYSTEMS_SEVERAL),
+        ],
+    )
+    def test_a_system_that_resolved_to_no_one_system_gives_no_command_and_says_which(self, status, reason):
+        """#2751: several systems the resolver names none of, or none here — never "could not be read"."""
+        several = (
+            SystemCandidate(("esde", "mark3"), "declared"),
+            SystemCandidate(("esde", "mastersystem"), "declared"),
+        )
+        ambiguous = status == RESOLUTION_AMBIGUOUS
+        resolution = SystemResolution(
+            status,
+            None,
+            None,
+            candidates=several if ambiguous else (),
+            translation=translate((("romm", "sms"),)) if ambiguous else None,
+        )
+        answer = replace(_answer(None, entry=_entry(AVAILABILITY_NOT_INSTALLED)), resolution=resolution)
+
+        assert read_start(answer) == StartRefused(reason)
+
+    def test_beside_systems_that_answer_alike_the_entrys_own_refusal_is_read(self):
+        """#2225 D8, #2751 D3: a shared answer holds for the platform, so its entry's installation is said.
+
+        Asked of a recorded machine whose EmuDeck twins answer alike, so the
+        entry is the resolver's own entry of a shared answer.
+        """
+        answer = asked_launch_command(
+            vector_named(
+                "launch_command", "several-named-systems", "emudeck-siblings-declared-alike-answer-every-question-alike"
+            )
+        )
+
+        assert answer.resolution.status == RESOLUTION_UNANIMOUS
+        assert read_start(answer) == StartRefused(NOT_ESTABLISHED_FIND_RULES_UNREAD)
+
     def test_a_refusal_tender_has_no_word_for_reads_as_a_command_that_could_not_be_read(self):
         assert read_start(_answer(None, _caveat("a-code-of-a-later-release"))) == StartRefused(COMMAND_UNREAD)
 
@@ -365,14 +418,25 @@ def _adapter(installations: list[Any], traces: list[str]) -> AtlasLaunchAdapter:
     )
 
 
+def _verdict(label: str, content_path: str = _GAME, *, mounted_disc: str | None = None) -> Launchability:
+    return Launchability(
+        state=STARTS,
+        entry=label,
+        system="gc",
+        extension=".rvz",
+        content_path=content_path,
+        mounted_disc=mounted_disc,
+    )
+
+
 class TestTheAdapter:
     def test_each_game_asks_the_source_answering_its_system(self):
         retrodeck = _Installation(_answer(_command()), starts=("gc",))
         eden = _Installation(_answer(_command()), kind="eden_appimage", starts=("switch",))
         adapter = _adapter([retrodeck, eden], [])
 
-        adapter.start_command("switch", _GAME, label="Eden (AppImage)")
-        adapter.start_command("gc", _GAME, label="Dolphin (Standalone)")
+        adapter.start_command("switch", _verdict("Eden (AppImage)"))
+        adapter.start_command("gc", _verdict("Dolphin (Standalone)"))
 
         assert eden.calls == [("switch", _GAME, "Eden (AppImage)")]
         assert retrodeck.calls == [("gc", _GAME, "Dolphin (Standalone)")]
@@ -381,28 +445,38 @@ class TestTheAdapter:
         installation = _Installation(_answer(_command()))
         traces: list[str] = []
 
-        result = _adapter([installation], traces).start_command("gc", _GAME, label="Dolphin (Standalone)")
+        result = _adapter([installation], traces).start_command("gc", _verdict("Dolphin (Standalone)"))
 
         assert isinstance(result, StartCommand)
         assert installation.calls == [("gc", _GAME, "Dolphin (Standalone)")]
+
+    def test_it_asks_with_the_disc_the_verdict_names_the_emulator_mounting(self):
+        """#2221 D3: the emulator gets the folder the resolver names, never the file the verdict was asked about."""
+        installation = _Installation(_answer(_command()))
+        eboot, folder = "/roms/ps3/Game.ps3/PS3_GAME/USRDIR/EBOOT.BIN", "/roms/ps3/Game.ps3"
+        launch = _verdict("RPCS3 Directory (Standalone)", eboot, mounted_disc=folder)
+
+        _adapter([installation], []).start_command("ps3", launch)
+
+        assert installation.calls == [("ps3", folder, "RPCS3 Directory (Standalone)")]
 
     def test_one_reading_asks_each_question_once(self):
         installation = _Installation(_answer(_command()))
         adapter = _adapter([installation], [])
         reading = adapter._sources.read()
 
-        adapter.start_command("gc", _GAME, label="Dolphin (Standalone)", reading=reading)
-        adapter.start_command("gc", _GAME, label="Dolphin (Standalone)", reading=reading)
+        adapter.start_command("gc", _verdict("Dolphin (Standalone)"), reading=reading)
+        adapter.start_command("gc", _verdict("Dolphin (Standalone)"), reading=reading)
 
         assert len(installation.calls) == 1
 
     def test_with_no_source_answering_the_command_could_not_be_read(self):
-        assert _adapter([], []).start_command("gc", _GAME, label="Dolphin (Standalone)") == StartRefused(COMMAND_UNREAD)
+        assert _adapter([], []).start_command("gc", _verdict("Dolphin (Standalone)")) == StartRefused(COMMAND_UNREAD)
 
     def test_a_resolver_that_raises_is_a_command_that_could_not_be_read_and_is_traced(self):
         traces: list[str] = []
 
-        result = _adapter([_Installation(RuntimeError("boom"))], traces).start_command("gc", _GAME, label="Dolphin")
+        result = _adapter([_Installation(RuntimeError("boom"))], traces).start_command("gc", _verdict("Dolphin"))
 
         assert result == StartRefused(COMMAND_UNREAD)
         assert any("resolver failed on launch_command" in line for line in traces)

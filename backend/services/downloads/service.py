@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from domain.disk_space import disk_space_verdict
 from domain.emulator_sources import RETRODECK
 from domain.extra_content import chosen_extra_content
+from domain.platform_system import PlatformKeys
 from domain.retrodeck_folders import GAME_DOWNLOAD, FolderRefused
 from domain.rom_candidates import DIR, FILE
 from domain.rom_file import NO_FILE_ON_ROMM_MESSAGE, NoFileOnRomm, has_file_on_romm
@@ -47,10 +48,10 @@ if TYPE_CHECKING:
         ConflictRules,
         DownloadFileStore,
         DownloadTargetGateFn,
+        InstalledRomRemoverFn,
         PlatformSystems,
         RetroDeckFolders,
         RommRomReader,
-        RomRemoverProvider,
         UnitOfWorkFactory,
     )
 
@@ -85,10 +86,7 @@ class DownloadServiceConfig:
     retrodeck_folders: RetroDeckFolders
     target_gate: DownloadTargetGateFn
     uow_factory: UnitOfWorkFactory
-    # Deferred access to RomRemovalService.remove_rom_unchecked for the sibling
-    # supersede — the two services form a construction cycle, so the composition
-    # root binds it after both exist.
-    rom_remover: RomRemoverProvider
+    rom_remover: InstalledRomRemoverFn
     conflict_rules: ConflictRules
     extra_content_offer: ExtraContentOffer
 
@@ -201,10 +199,9 @@ class DownloadService:
         sibling_ids = self._conflicting_sibling_install_ids(rom_id, adopted_path)
         if not sibling_ids:
             return
-        remove_rom = self._rom_remover()
         for sibling_id in sibling_ids:
             try:
-                await remove_rom(sibling_id)
+                await self._rom_remover(sibling_id)
             except NotInstalled:
                 continue  # raced clean — nothing to supersede
             except (Refused, FolderRefused) as refused:
@@ -251,8 +248,8 @@ class DownloadService:
         then runs the three pre-flights **in this order**: the occupancy gate, the #1298 sibling supersede, the
         disk-space check. Only then is the download admitted — its entry into the queue, and its task, byte reservation
         and control token into the state box. On ``resume=True`` the disk pre-flight discounts the bytes already on the
-        existing ``.tmp`` and the transfer appends rather than restarts. The ``already_downloading`` guard stays with
-        ``start_download``; ``resume_download`` validates the paused entry before calling here.
+        existing partial file and the transfer appends rather than restarts. The ``already_downloading`` guard stays
+        with ``start_download``; ``resume_download`` validates the paused entry before calling here.
 
         Holds the ROM's in-progress claim from the first step and gives it back on every way out but a started
         download, a cancelled start included, so the ROM is never stuck "Already downloading". A partial failure the
@@ -269,9 +266,9 @@ class DownloadService:
             self._state.drop_claim(rom_id)
             raise
 
-    def _download_platform_io(self, platform_slug: str) -> PlatformSystem:
+    def _download_platform_io(self, keys: PlatformKeys) -> PlatformSystem:
         """The platform's system in RetroDECK, which a download lands in. Blocking: it may read RomM's listing."""
-        return self._platform_systems.platform_system(platform_slug, source=RETRODECK)
+        return self._platform_systems.platform_system(keys, source=RETRODECK)
 
     async def _start_claimed_download(
         self, rom_id, *, resume: bool, replace_existing: bool, extra_file_ids: tuple[int, ...], **answer
@@ -284,15 +281,18 @@ class DownloadService:
             raise NoFileOnRomm(NO_FILE_ON_ROMM_MESSAGE)
         extra_content = chosen_extra_content(rom_detail, extra_file_ids) if extra_file_ids else ()
 
-        platform_slug = rom_detail.get("platform_slug", "")
-        platform = await self._loop.run_in_executor(None, self._download_platform_io, platform_slug)
-        system = platform.taken
-        if system is None:
-            raise platform.refusal(GAME_DOWNLOAD)
+        platform = await self._loop.run_in_executor(
+            None, self._download_platform_io, PlatformKeys.of_detail(rom_detail)
+        )
+        landing = platform.download_system(GAME_DOWNLOAD)
+        if isinstance(landing, FolderRefused):
+            raise landing
+        named, system = landing
 
         # The folder is taken once, here: a download that started lands where it
-        # started even if RetroDECK is switched off before it ends.
-        folder = self._retrodeck_folders.download_folder(system)
+        # started even if RetroDECK is switched off before it ends. From here on
+        # the game is asked about by the name its install record keeps.
+        folder = self._retrodeck_folders.download_folder(named)
         if isinstance(folder, FolderRefused):
             raise folder
         roms_dir = folder
@@ -506,7 +506,9 @@ class DownloadService:
                 "insufficient_space",
                 f"Not enough disk space ({verdict.free_mb}MB free, need {verdict.needed_mb}MB)",
             )
-        platform = await self._loop.run_in_executor(None, self._download_platform_io, install.platform_slug)
+        platform = await self._loop.run_in_executor(
+            None, self._download_platform_io, PlatformKeys.of_detail(rom_detail)
+        )
         rom_name = rom_detail.get("name", "")
         control = DownloadControl()
         task = self._tasks.spawn(
@@ -590,7 +592,7 @@ class DownloadService:
         partial, emits the terminal ``cancelled`` frame, and evicts the entry.
 
         A **paused** download has NO task — the pause already cancelled it,
-        leaving the entry "paused" and the partial ``.tmp`` kept for resume.
+        leaving the entry "paused" and the partial file kept for resume.
         ``_cancel_paused_download`` deletes the partial, emits the same terminal
         ``cancelled`` frame, and evicts the entry.
 
@@ -612,29 +614,19 @@ class DownloadService:
         raise Refused("no_active_download", "No active download for this ROM")
 
     def _cancel_paused_download(self, rom_id: int, entry: dict[str, Any]) -> None:
-        """Cancel a paused (task-less) download: delete its partial, notify, evict.
-
-        Does the cleanup the running-cancel terminal branch would have, minus the
-        task: removes the partial ``.tmp``/``.zip.tmp`` (via the ``_target_path``
-        recorded when the entry paused — skipped if absent, the startup sweep
-        still reaps it; a paused transfer is mid-download so it owns no extract
-        dir), emits the same terminal ``download_progress`` ``cancelled`` frame
-        the running-cancel emits (so the button resets and the store drops the
-        row), then evicts the entry — a cancel is an explicit discard that leaves
-        no residue.
-        """
+        """Without a ``_target_path`` in *entry* the partial file is left to the next start."""
         target_path = entry.get("_target_path")
         if target_path:
             self._unpacker.remove_partial_tmp_files(target_path)
         self._queue.cancel_paused(rom_id, entry)
 
     def pause_download(self, rom_id):
-        """Pause an in-flight download, keeping the partial ``.tmp`` for resume.
+        """Pause an in-flight download, keeping the partial file for resume.
 
         Mirrors ``cancel_download`` but flips ``control.paused`` instead of
         ``cancelled`` before cancelling the task, so the transfer's terminal
         handler routes to the pause branch (status "paused", no cleanup) rather
-        than the cancel branch (status "cancelled", ``.tmp`` deleted). Kept
+        than the cancel branch (status "cancelled", partial deleted). Kept
         defensive — the frontend only offers Pause when a download is resumable.
         """
         rom_id = int(rom_id)
@@ -643,12 +635,12 @@ class DownloadService:
             raise Refused("no_active_download", "No active download for this ROM")
         token = self._state.control_tokens.get(rom_id)
         if token is not None:
-            token.paused = True  # stop the executor transfer thread, keeping the .tmp (#144)
+            token.paused = True
         task.cancel()
         return {"success": True, "message": "Download paused"}
 
     async def resume_download(self, rom_id):
-        """Resume a previously paused download from its partial ``.tmp``.
+        """Resume a previously paused download from its partial file.
 
         Requires a queue entry in status "paused"; otherwise refuses with
         ``not_paused``. A switch may have moved the group's shortcut
@@ -660,7 +652,7 @@ class DownloadService:
         honoured the original ``Range`` probe).
 
         The occupancy gate runs again, against the **final** path rather than the
-        partial ``.tmp``. A single-file replace's final path still holds the file
+        partial file. A single-file replace's final path still holds the file
         the user chose to replace, so the entry's stored answer goes back to the
         gate — without it the resume is refused by the very file it is replacing,
         every time. Anything else faces a free path, or a refusal if content
@@ -731,7 +723,7 @@ class DownloadService:
         ``resume_download`` instead. Returns a copy so the caller cannot mutate the
         live control set.
         """
-        return set(self._state.in_progress)
+        return self._state.active_rom_ids()
 
     def get_installed_rom(self, rom_id: int) -> InstalledRomEntry | None:
         """Return the install record for *rom_id* as a frontend-shaped dict, or ``None``.
@@ -754,13 +746,3 @@ class DownloadService:
             "installed_at": install.installed_at,
         }
         return entry
-
-    # ── DownloadQueueCleanup Protocol ──────────────────────────────
-
-    def evict(self, rom_id: int) -> None:
-        """``DownloadQueue.evict``."""
-        self._queue.evict(rom_id)
-
-    def clear(self) -> None:
-        """``DownloadQueue.clear``."""
-        self._queue.clear()

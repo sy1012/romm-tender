@@ -1,5 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { resolveSaveSyncLabel, applySaveSyncDisplay, extractBiosInfo, extractCoreInfo, timeoutMs } from "./playSection";
+import {
+  resolveSaveSyncLabel,
+  applySaveSyncDisplay,
+  extractBiosInfo,
+  extractCoreInfo,
+  formatAchievementCount,
+  timeoutMs,
+} from "./playSection";
 import { libretroEmu } from "../test-utils/coreFixtures";
 import type { CoreInfo, SaveStatus, SaveSyncDisplay } from "../types";
 import { coreInfo as coreInfoFixture } from "../test-utils/coreFixtures";
@@ -113,7 +120,7 @@ describe("extractBiosInfo", () => {
   it("a payload with neither a status nor the flag is no answer, whatever level and label ride along", () => {
     // What `get_bios_status` sends for a ROM that is gone or has no platform:
     // nothing was asked, so nothing is written — the split
-    // `panelState.biosFieldsFromCache` draws off the same payload.
+    // `biosReadState.biosFieldsFromCache` draws off the same payload.
     expect(extractBiosInfo({ bios_level: "missing", bios_label: "0/3" })).toBeNull();
   });
 
@@ -135,7 +142,7 @@ describe("extractBiosInfo", () => {
   it("reads an 'unknown' LEVEL as the answer it is, clearing the warning (#1660)", () => {
     // A check that RAN and could not establish the requirement. It rides the
     // same flag as a read that never happened, and the level is what tells them
-    // apart — the split `panelState.biosFieldsFromCache` draws off the same
+    // apart — the split `biosReadState.biosFieldsFromCache` draws off the same
     // payload. Keeping the previous warning standing here would assert
     // something nothing can establish any more. The level is read to make that
     // call and is not carried into the fields.
@@ -247,6 +254,16 @@ describe("extractCoreInfo", () => {
     expect(result.activeCoreIsDefault).toBe(false);
   });
 
+  it("carries the system the source does not list through to the page", () => {
+    const system = { system_keys: ["gbretired"], installed: true };
+    const result = extractCoreInfo({
+      ...baseCoreInfo,
+      emulator_data_reason: "system_unknown",
+      emulator_data_system: system,
+    });
+    expect(result.emulatorDataSystem).toEqual(system);
+  });
+
   it("maps has_game_override=true through to hasGameOverride (#211)", () => {
     const result = extractCoreInfo({ ...baseCoreInfo, has_game_override: true });
     expect(result.hasGameOverride).toBe(true);
@@ -294,6 +311,17 @@ describe("extractCoreInfo", () => {
     );
     expect(result.emulators).toEqual([]);
     expect(result.emulatorDataAvailable).toBe(false);
+  });
+});
+
+describe("formatAchievementCount", () => {
+  it("formats earned/total when total is positive, earned alone when total is 0, and total or em-dash when earned is null", () => {
+    expect(formatAchievementCount(5, 10)).toBe("5/10");
+    expect(formatAchievementCount(0, 10)).toBe("0/10");
+    expect(formatAchievementCount(3, 0)).toBe("3");
+    expect(formatAchievementCount(0, 0)).toBe("0");
+    expect(formatAchievementCount(null, 5)).toBe("5");
+    expect(formatAchievementCount(null, 0)).toBe("\u2014");
   });
 });
 

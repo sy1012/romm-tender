@@ -278,11 +278,11 @@ class GameProcessControl(Protocol):
         Only that shortcut's own process tree: another game running at the
         same time, in the same emulator or another, is a tree of its own and
         never reported here. The emulator is reached before the shell wrappers
-        that would otherwise tear it down mid-write, and sandbox scaffolding is
-        excluded: every reported pid is a legitimate signal target. An empty
-        list means the shortcut is not running (or the process table is
-        unreadable, which is indistinguishable from here; both mean "nothing to
-        stop").
+        that would otherwise tear it down mid-write, and the sandbox's own
+        processes are excluded: every reported pid is a legitimate signal
+        target. An empty list means the shortcut is not running (or the process
+        table is unreadable, which is indistinguishable from here; both mean
+        "nothing to stop").
         """
         ...
 
@@ -388,16 +388,13 @@ class DownloadQueueCleanup(Protocol):
 
     Consumed by ``RomRemovalService`` to remove queue entries when a ROM
     is deleted. Exposing this as a Protocol avoids a service-to-service
-    concrete import and keeps the typed seam narrow to "evict one entry",
-    "clear all entries" and "which ROMs are downloading now", which a removal
-    of a game's extra content is refused against.
+    concrete import and keeps the typed seam narrow to "evict one entry" and
+    "clear all entries".
     """
 
     def evict(self, rom_id: int) -> None: ...
 
     def clear(self) -> None: ...
-
-    def active_download_rom_ids(self) -> set[int]: ...
 
 
 class PruneRunClaim(Protocol):

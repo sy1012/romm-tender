@@ -35,11 +35,9 @@ class SteamConfigStore(Protocol):
     def grid_file_names(self) -> frozenset[str] | None: ...
     def read_grid_file(self, name: str) -> bytes: ...
     def grid_file_stamps(self, names: Collection[str]) -> dict[str, str]: ...
-    def read_shortcuts(self) -> dict[str, Any]: ...
     def read_shortcut_exes(self) -> dict[int, str] | None: ...
     def read_shortcut_launch_options(self) -> dict[int, str] | None: ...
     def read_shortcut_icons(self) -> dict[int, str] | None: ...
-    def write_shortcuts(self, data: dict[str, Any]) -> None: ...
     def set_steam_input_config(self, app_ids: list[int], mode: str = "default") -> SteamInputApply: ...
     def write_shortcut_icon(self, app_id: int, icon_bytes: bytes) -> str: ...
     def ensure_grid_file(self, name: str, content: bytes) -> str: ...
@@ -92,6 +90,9 @@ class RommFirmwareApi(Protocol):
         """Fetch every platform with the firmware files RomM holds for it.
 
         Returns /api/platforms, each platform carrying its files as ``firmware``.
+        Raises ``RommPlatformListingUnreadable`` (``lib/errors.py``) for an
+        answer the adapter cannot read; a firmware entry that is no list is the
+        firmware read's to refuse.
         """
         ...
 
@@ -109,7 +110,9 @@ class RommPlatformReader(Protocol):
     def list_platforms(self) -> list[dict[str, Any]]:
         """Fetch all platforms configured on the RomM server.
 
-        Returns a list of platform dicts from /api/platforms.
+        Returns a list of platform dicts from /api/platforms. Raises
+        ``RommPlatformListingUnreadable`` (``lib/errors.py``) where Tender
+        cannot read the answer.
         """
         ...
 
@@ -142,17 +145,20 @@ class RommPlaytimeApi(Protocol):
         ...
 
 
-class RommRomReader(Protocol):
-    """RomM ROM-listing, ROM-download, and cover-download surface."""
+class RommRomLookup(Protocol):
+    """RomM's read of one ROM by its id."""
 
     def get_rom(self, rom_id: int) -> dict[str, Any]:
         """Fetch a single ROM by ID.
 
-        Returns RomM's detail answer from /api/roms/{rom_id}, which adds the
-        user's saves, states, screenshots, notes and collections to what
-        :meth:`get_rom_simple` answers.
+        Returns RomM's detail answer from /api/roms/{rom_id}: the ROM with the
+        user's saves, states, screenshots, notes and collections.
         """
         ...
+
+
+class RommRomReader(RommRomLookup, Protocol):
+    """RomM ROM-listing, ROM-download, and cover-download surface."""
 
     def get_rom_simple(self, rom_id: int) -> dict[str, Any]:
         """Fetch a single ROM by ID over the simple schema, with retries.
@@ -390,7 +396,11 @@ class RommSaveApi(Protocol):
         device_id: str | None = None,
         optimistic: bool = True,
     ) -> None:
-        """Stream save content; ``optimistic=False`` with ``device_id`` defers the sync ack to ``confirm_download``."""
+        """Stream save content to ``dest_path`` via ``/api/saves/{save_id}/content``.
+
+        Without ``device_id`` the request names no device to RomM;
+        ``optimistic=False`` with one defers the sync ack to ``confirm_download``.
+        """
         ...
 
     def confirm_download(self, save_id: int, device_id: LiveDeviceId, *, content_hash: str) -> dict[str, Any]:
@@ -408,10 +418,6 @@ class RommSaveApi(Protocol):
 
         Each slot carries its save count and its newest save (RomM 5.3.0 ``SlotSummarySchema``).
         """
-        ...
-
-    def download_save(self, save_id: int, dest_path: str) -> None:
-        """Stream a single save file to ``dest_path`` via ``/api/saves/{save_id}/content``."""
         ...
 
     def delete_server_saves(self, save_ids: list[int]) -> dict[str, Any]:
@@ -538,8 +544,8 @@ class RommLibraryApi(RommPlatformReader, RommRomReader, Protocol):
     """RomM surface for LibraryService — platforms, collections, ROM listing & downloads."""
 
 
-class RommSyncApi(RommSaveApi, RommVersion, RommDeviceApi, Protocol):
-    """RomM surface for save-sync — saves cluster + server identity + device registration."""
+class RommSyncApi(RommSaveApi, RommRomLookup, RommVersion, RommDeviceApi, Protocol):
+    """RomM surface for save-sync — saves cluster + server identity + device registration + the ROM lookup."""
 
 
 class RommApi(

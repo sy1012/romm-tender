@@ -28,8 +28,8 @@ What an aggregate is _not_: a DTO sent to the frontend, a query projection, or "
 file." Aggregate boundaries are **invariant boundaries**, not storage boundaries.
 
 Chapters 8+ of the CP book (domain events + message bus) are explicitly out of scope. Triggers for revisiting that scope
-are documented in `CLAUDE.md`. The concrete aggregate set, its tables, and the enforcement layers live in
-`docs/architecture/database-design.md` — this entry defines the term, not the inventory.
+are documented in `.claude/rules/adapters-domain.md`. The concrete aggregate set, its tables, and the enforcement layers
+live in `docs/architecture/database-design.md` — this entry defines the term, not the inventory.
 
 ### Value Object
 
@@ -138,8 +138,7 @@ installed, and the bin root is shared with every other program the user installe
 name of ours. The bin root has no XDG variable either: the basedir spec names the path, so its ladder is
 `TENDER_BIN_DIR` and then the built-in default. Every reader takes the seven off the one `AppDirectories` the entry
 point resolved, which reaches `bootstrap()` as an argument and the services as `WiringConfig.directories`; apart from
-Tender's folder, nothing composes a directory of its own from a home or a folder name. `resolve_directories` has exactly
-one caller (`main.py`), and `config_root` / `data_root` have none left.
+Tender's folder, nothing composes a directory of its own from a home or a folder name.
 
 One folder named after the program is written outside the seven: [Tender's folder](#tenders-folder), `~/Tender` unless
 the user chose another place. It is not a root resolved from the environment, and it sits where it does because it is
@@ -155,48 +154,56 @@ second rung, but they are not where the answer comes from on an installed system
 The three files `pnpm -C frontend build` produces, and the names to use for them.
 
 - **Standalone bundle** — `dist/index.js`. The panel with `@decky/ui` bundled inside it. For a machine where Decky
-  Loader is not running.
+  Loader is not running, which is the normal case.
 - **Coexistence bundle** — `dist/index-coexistence.js`. The same panel, taking `@decky/ui` from the copy Decky Loader
-  has already loaded, through the `DFL` global. For a machine where Decky is running: a second bundled copy re-executes
-  Steam's module registry underneath a Decky that is already rendering from it, and takes the Big Picture window down.
-- **React bootstrap** — `dist/globals.js`. Installs `SP_REACT`, `SP_REACTDOM` and `SP_JSX`, which Steam does not define
-  and Decky's loader otherwise would. Its own file because `@decky/ui`'s component half reads React internals while its
-  modules evaluate, so it cannot be in the import graph of the module that creates the globals.
+  has already loaded, through the `DFL` global. For a machine where Decky is running: a second copy never goes in beside
+  one.
+- **React bootstrap** — `dist/globals.js`. Installs `SP_REACT`, `SP_REACTDOM` and `SP_JSX`, which Steam does not define,
+  and leaves Steam's modules and their **module scopes** for the panel. Its own file because `@decky/ui`'s component
+  half reads React internals and searches while its modules evaluate, so it cannot be in the import graph of the module
+  that creates the globals.
 
 The two panel bundles differ in exactly one thing and are told apart by NAME — nothing inside either is read to choose
 between them. Which one is loaded is the **injection**'s decision, taken from the machine rather than from the window.
-Each does carry a build-time stamp of which of the two it IS, read in one place — `frontend/src/boot/searchingCopy.ts` —
-to name the copy of `@decky/ui` that ran a search that missed. That answer is printed twice: on the start-up check's
-fallback page and in the log line beside it.
+Each does carry a build-time stamp of which of the two it IS. `frontend/src/boot/takeSteamModules.ts` decides with it
+whether a hand-over without Steam's modules is a failed load, and `frontend/src/boot/searchingCopy.ts` names with it the
+copy of `@decky/ui` that ran a search that missed. That answer is printed twice: on the start-up check's fallback page
+and in the log line beside it.
 
 _Avoid_: **DFL build** / **bundled build** — both name the mechanism rather than the situation, and the situation is
 what the choice turns on. Avoid **the bundle** unqualified once more than one exists. Avoid calling the React bootstrap
 a "shim" or a "polyfill": it installs Steam's own React, not a stand-in for it.
 
+### Module scope
+
+The variables one of Steam's ES modules declares or imports, exported or not. Most of Steam's components are only there,
+so most searches of the panel and of `@decky/ui` go through the scopes. A page cannot read one; a debugger can, so the
+backend reads them for the page during the **injection**.
+
 ### Start-up check
 
 The question `frontend/src/boot/steamModules.ts` asks before anything mounts: did every search into Steam's own
-interface find something? Almost everything the panel renders is a search predicate over Steam's minified bundle, and
+interface find something? Almost everything the panel renders is a search predicate over Steam's minified modules, and
 one Steam has moved past returns `undefined` with nothing thrown.
 
-There are two checks. The first asks after the searches into Steam's module registry, in the panel's factory, before
-anything mounts. The second asks after the **Steam internals**, once Steam reports its services initialised, and never
-keeps the panel from mounting. Both word a miss in one shape (`boot/startupMiss.ts`).
+There are two checks. The first asks after the searches into Steam's modules, in the panel's factory, before anything
+mounts. The second asks after the **Steam internals**, once Steam reports its services initialised, and never keeps the
+panel from mounting. Both word a miss in one shape (`boot/startupMiss.ts`).
 
 Each name checked states what its **absence costs**: the `panel` — the status quo of every name the first check asks
 after, and never a Steam internal's —, a whole `feature` outside it, only its `appearance`, or — where the name is read
 by a `diagnostic` and nothing else — a debug line naming a class instead of the class. On a miss that costs the panel,
 the panel does not mount at all — the factory returns a **fallback page** instead and registers nothing. The page
-distinguishes SOME searches missing from ALL of them (the React bootstrap never ran, or Steam's registry was read before
-it was complete, neither of them `@decky/ui`'s doing), which is the first fact that leads to a repair.
+distinguishes SOME searches missing from ALL of them (the React bootstrap never ran, or Steam's modules were read before
+they were complete, neither of them `@decky/ui`'s doing), which is the first fact that leads to a repair.
 
 A **miss the panel survives** costs less than the panel: it mounts as usual, the backend log carries the missing names,
-and Main's notice ("Steam has changed") names what does not work. Every miss writes that warning, the fallback page's
-included. The log line answers the same question the page does — whose copy of `@decky/ui` ran the search — rather than
-naming a repair of its own, because the costs below the panel do not all belong to the same program: `ControllerGlyph`
-is a search Tender runs itself, and `playSectionClasses` is a `@decky/ui` export whose search is Decky's in the
-coexistence bundle. _Avoid_ **cosmetic miss** for the pair: it is true of the glyph and false of `playSectionClasses`,
-whose absence nothing draws in the first place.
+and Main's notice ("Steam has changed", or "Steam was not read completely" where some of Steam's modules went unread)
+names what does not work. Every miss writes that warning, the fallback page's included. The log line answers the same
+question the page does — whose copy of `@decky/ui` ran the search — rather than naming a repair of its own, because the
+costs below the panel do not all belong to the same program: `ControllerGlyph` is a search Tender runs itself, and
+`playSectionClasses` is a `@decky/ui` export whose map is Decky's in the coexistence bundle. _Avoid_ **cosmetic miss**
+for the pair: it is true of the glyph and false of `playSectionClasses`, whose absence nothing draws in the first place.
 
 The second fact that leads to a repair is the **searching copy**: which installed copy of `@decky/ui` ran the predicate
 that went stale, since the coexistence bundle runs Decky Loader's rather than ours. It is read ONCE per start and worded
@@ -217,7 +224,7 @@ who installed it on a machine running both programs is not this page's to decide
 the globals whose absence costs the panel (the three `SP_*`) never reach it, and the names that do reach it in this
 answer are searches Tender runs itself or `NotificationStore`, which Tender reads itself — so there the repair is named,
 a newer Tender. (That is this answer's scope, not a universal: `playSectionClasses` reaches the log line too, and its
-search is the package's.)
+map is the package's.)
 
 _Avoid_: **health check** — it asks one question at one moment and is not a recurring probe. Avoid **degraded mode**:
 the panel is whole or it is absent, and a half-mounted panel acting on what it cannot see is the thing the check exists
@@ -234,8 +241,8 @@ panel's in `frontend/src/boot/steamInternals.ts`, the backend's in `backend/doma
 panel's carries what its absence costs, on the **start-up check**'s scale but never the `panel`, since a second check
 asks after them once Steam has started and the panel mounts whatever it finds missing.
 
-Not a Steam internal in this sense: what a search into Steam's module registry finds, whether `@decky/ui` runs it or
-Tender does (the **start-up check**'s term), Steam's React tree and DOM, and Decky Loader's globals.
+Not a Steam internal in this sense: what a search into Steam's modules finds, whether `@decky/ui` runs it or Tender does
+(the **start-up check**'s term), Steam's React tree and DOM, and Decky Loader's globals.
 
 ### Injection
 
@@ -273,18 +280,21 @@ of the three events is meant.
 
 ### Load-failure card
 
-The small card the injected expression draws into Steam's own document when the panel bundle did not load — Tender's
-version, Steam's build, the log path, where releases are listed, and the reason the import gave. Plain nodes and inline
-styles: it uses neither React nor `@decky/ui`, because its own subject is that those may be exactly what is missing.
+The small card the injected expression draws into Steam's own document when there is no panel to open: the bundle did
+not load, a Decky Loader too old to run beside kept it from being loaded, or the panel was loaded and neither its Quick
+Access entry nor a toast could be had. It also comes where only one of the two Quick Access menus lacks the entry and no
+toast can say so. It states Tender's version, Steam's build, the log path, where releases are listed — Decky Loader's
+where that is what has to be updated — and the reason. Plain nodes and inline styles: it uses neither React nor
+`@decky/ui`, because its own subject is that those may be exactly what is missing.
 
-It carries **one action** — stop trying until Tender restarts — which reaches the backend through a **debugger binding**
-and nothing else, and takes the card off the screen. The restart meant there is the **backend's own process**, the same
-way back the crash state has. Checking for an update is an address printed as text rather than an action.
+It carries **one action**. Where nothing was loaded that is to stop trying until Tender restarts, which reaches the
+backend through a **debugger binding** and nothing else, and takes the card off the screen. Where the panel was loaded
+it only closes the card. The restart meant there is the **backend's own process**, the same way back the crash state
+has. Checking for an update is an address printed as text rather than an action.
 
 **It is not the start-up check's fallback page** and the two are never called by the same name. The fallback page is a
-React component rendered INSIDE a panel that did mount, when a search into Steam's interface came back empty; this card
-exists because nothing mounted at all. The issue that asked for it called it a fallback page, which is the wording this
-entry replaces.
+React component rendered INSIDE a panel that did mount, when a search into Steam's interface came back empty. The issue
+that asked for the card called it a fallback page, which is the wording this entry replaces.
 
 ### Crash record
 
@@ -294,8 +304,8 @@ happened; two in a row stop the injection, and a change in the **fingerprint** �
 bundle bytes, Steam's client build — drops the count so it starts trying again by itself.
 
 An attempt the record says nothing about is **not counted**: the debugger stopped answering, the backend is shutting
-down, nothing but the renderer was open, or a second injection began before the check that answers for the first could
-run — in each of those there was no collapse to observe.
+down, nothing but the renderer was open, the load's own answer was lost, or a second injection began before the check
+that answers for the first could run — in each of those there was no collapse to observe.
 
 _Avoid_: **crash counter**, which is what this replaced — the crash leaves the marker standing, so within one Steam
 session it can happen at most once and counting inside a session counts to one for ever.
@@ -319,9 +329,8 @@ Two objects the backend is made of, built in this order:
 - **Application** — the backend as `bootstrap/` builds it (`build_application()`): every wired service, plus what the
   process does with them as a whole — the start-up repairs and the shutdown. It runs none of them by itself; the entry
   point calls each at its moment.
-- **Endpoints** — the class in `main.py` that holds every Tender endpoint, over the Application and the host's status
-  record: each endpoint calls a use case on a service, except `get_host_status`, which answers from that record.
-  Endpoints answers a refusal the use case raises in the wire's failure shape.
+- **Endpoints** — the class in `main.py` that holds every Tender endpoint, over the Application: each endpoint calls a
+  use case on a service. Endpoints answers a refusal the use case raises in the wire's failure shape.
 
 _Avoid_: **plugin** for either — Tender is not a plugin ([What Tender is](#what-tender-is)).
 
@@ -465,10 +474,11 @@ The two path fields on `RomInstall` (`domain/rom_install.py`) answer different q
 
 - **`file_path`** — the **launch file**: the single file that is the ROM's launch identity. Present for every ROM;
   save-path resolution, ES-DE core resolution, and the displayed filename all derive from it. It is the **default** path
-  a start is asked with (`domain/rom_files.py::asked_path`) — but the path asked with may differ without rewriting
-  `file_path`: a multi-disc pin asks with the selected disc's path
-  ([ADR-0014](docs/adr/0014-per-game-disc-selection-in-db-applied-as-bake-time-launch-path-override.md)), and a game
-  kept as a folder (PS3/RPCS3) asks with the game **directory** rather than the nested launch file
+  a game's launch verdict is asked with — but the path asked with may differ without rewriting `file_path`: a multi-disc
+  pin asks with the selected disc's path
+  ([ADR-0014](docs/adr/0014-per-game-disc-selection-in-db-applied-as-bake-time-launch-path-override.md)). A game kept as
+  a folder (PS3/RPCS3) is asked about its launch file too; what its emulator gets is said under
+  [The start](docs/architecture/core-emulator-selection.md#the-start-one-command-handed-over-for-one-start)
   ([ADR-0019](docs/adr/0019-folder-as-launch-target.md)). `file_path` stays the launch **file** anchor in every case.
 - **`rom_dir`** — the **dedicated per-ROM directory**, set for every game that lands in a folder of its own: a game RomM
   holds as a folder, whatever a download fetches of it, or a single `.zip` unpacked into a folder (**served shape**).
@@ -489,20 +499,17 @@ until those land), and `file_path` + `rom_dir` are its forward-compatible projec
 
 Whether an installed game's file starts with the entry Tender starts it through — the resolver's answer, asked with that
 entry's label when the game's page, its emulator menu or a press on Steam's own Play reads it, and stored nowhere
-([#2195](https://github.com/danielcopper/romm-tender/issues/2195) D2, D13, D26). It has five states, each with its own
+([#2195](https://github.com/danielcopper/romm-tender/issues/2195) D2, D13, D26). It has four states, each with its own
 sentence: it **starts**; it **has to be installed first** in an emulator (a PS3 `.pkg`, a 3DS `.cia`), named by the
-system's entry for it where the system has one (D35); it is **not a launch file** of the system, which starts from other
-extensions (a single Dreamcast track); **this emulator does not start it**, with the resolver's reason where it states
-one (RPCS3 Shortcut takes no folder) and the other emulators of the system established to start it, where there are any;
-or whether it starts is **not established**, with the reason. A file that starts may still carry what the resolver's
-reading of it stopped short of — RPCS3's own list of games not read, a disc image's key not checked, whether the entry
-reads its format at all — and is said with it (D40, D41). Which of them refuse a start is
-`frontend/src/utils/gameLaunch.ts`'s. The resolver compares the file's extension case-exactly, as ES-DE does, and Tender
-folds no case before it asks (D3).
-
-Launchability is a statement about a start, never about the download. Every installed game is recorded with its files
-whatever its launchability, and a start asks for its command whatever that is (D28); installing a package by hand in the
-emulator is the documented RetroDECK procedure, and the files are what it needs.
+system's entry for it where the system has one (D35); **this emulator does not start it**, with the resolver's reason
+where it states one (an encrypted PS3 image without its key file) and the other emulators of the system established to
+start it, where there are any; or whether it starts is **not established** — the resolver's reading of the file ended
+without a take or a refusal, or no verdict could be given — which keeps Play on, names what could not be established
+(RPCS3's own list of games not read, a disc image's key not checked, whether the entry reads its format at all) and
+never says the game can start (D40, D41). The resolver judges a file by what the emulator starts, not by what the
+frontend lists; a file the frontend would not list under its name gets a note saying so beside a start or a verdict not
+established. Which of them refuse a start is `frontend/src/utils/gameLaunch.ts`'s. The resolver compares the file's
+extension case-exactly, as ES-DE does, and Tender folds no case before it asks (D3).
 
 ### Start command / start hand-over
 
@@ -570,11 +577,12 @@ but the rule does not: the recorded state derives from what was found, not from 
 
 ### Adopted install
 
-A `rom_installs` row for content Tender did not download. Indistinguishable from a downloaded one in every respect,
-**including deletion authority**: uninstall and removed-game cleanup delete an adopted ROM's files exactly as they would
-a downloaded ROM's. The protection therefore sits at the moment of adoption — proving the content is the ROM the row
-will claim — never in a downstream exemption, because a second class of install row would need a second branch in every
-consumer (uninstall, cleanup, home migration, version switch).
+A `rom_installs` row for content Tender did not download. The row records its origin, **recognised**, as every install
+made before Tender recorded one does; a download records **downloaded**. In every other respect an adopted install is
+treated as a downloaded one, **including deletion authority** — uninstall and removed-game cleanup delete an adopted
+ROM's files exactly as they would a downloaded ROM's. The rule under **Origin: downloaded / recognised** that a
+recognised file outside the library changes only on the user's request is built in #2224. Until then the protection sits
+at the moment of adoption — proving the content is the ROM the row will claim — never in a downstream exemption.
 
 ### Adoption candidate
 
@@ -637,8 +645,8 @@ Tender records; only such a link is ever removed by Tender. One switch per front
 ### Origin: downloaded / recognised
 
 Where a game's file came from. **Downloaded**: Tender fetched it into its library, and Tender may move or delete it.
-**Recognised**: the user placed it in an emulator source; Tender starts it where it lies and never deletes, moves or
-renames it, nor its saves.
+**Recognised**: the user placed it in an emulator source; Tender starts it where it lies and changes it only on the
+user's request, and never deletes its saves.
 
 ### Normalized name
 
@@ -667,22 +675,31 @@ The folder RomM keeps a platform's games and firmware in, its `fs_slug` (e.g. `g
 **firmware store**'s folders and records (`platform_folder`), the folder a game's platform is in
 (`roms.platform_fs_slug`), the per-platform sync stamp (`platform_sync_state.platform_folder`), the platforms a sync run
 lists, reads and processes, the `platform_names` cache, the rows of the Platforms tab, the per-platform emulator pick
-(`platform_cores`) and the older BIOS download records (`downloaded_bios.platform_folder`) (#2452 D1, D6, D7). A row's
-sync switch is not among them yet: `enabled_platforms` holds RomM's platform ids until #2798. It is never replaced by
-the slug where it is not known (#2223 D45): a game with none recorded counts as on a platform the run did not read
-(#2452 D5). Such a game's per-platform pick is the exception: it is read, in turn, under its slug and from the one
-platform kept for that slug (#2452 D15). One older download record is an exception too: kept under a slug that is no
-listed platform's own folder, it stays there while nothing places it — several platforms share the slug, or its place
-records another file of that name — and each page of that slug offers it (#2452 D6). _Avoid_: calling a system's ROM
-folder on this machine the platform folder; that folder is the resolver's answer.
+(`platform_cores`), the older BIOS download records (`downloaded_bios.platform_folder`) and the per-platform sync
+toggles (`enabled_platforms`) (#2452 D1, D6, D7, D8). It is never replaced by the slug where it is not known (#2223
+D45): a game with none recorded counts as on a platform the run did not read (#2452 D5). Such a game's per-platform pick
+is the exception: it is read, in turn, under its slug and from the one platform kept for that slug (#2452 D15). One
+older download record is an exception too: kept under a slug that is no listed platform's own folder, it stays there
+while nothing places it — several platforms share the slug, or its place records another file of that name — and each
+page of that slug offers it (#2452 D6). _Avoid_: calling a system's ROM folder on this machine the platform folder; that
+folder is the resolver's answer.
 
 ### Platform system
 
-The system a RomM platform's games belong to in one emulator source — `snes`, `psx` — as that source answers it for the
-ids RomM holds for the platform (IGDB, libretro, ScreenScraper, TheGamesDB). Never RomM's slug, which only sometimes
-equals a system's name, and never Tender's own table; a platform can be one system in RetroDECK and another in EmuDeck.
-Only a switched-on system is taken; where there is none, the platform has **no system** or only a **switched-off** one,
-and nothing of it is downloaded. An installed game keeps the system its install record holds. Rules:
+The system a RomM platform's games belong to in one emulator source — `snes`, `psx` — as that source answers the
+resolver's platform question asked with RomM's slug and the platform's folder in RomM as two (source, key) pairs — the
+folder a game lies in, or the one a page is about, never another folder of the same slug
+([#2217](https://github.com/danielcopper/romm-tender/issues/2217) D16). Never RomM's slug or folder taken as a system's
+name, and never Tender's own table; a platform can be one system in RetroDECK and another in EmuDeck, and every later
+question names it as the answer named it. Only one switched-on system is taken; where the pairs leave **several**,
+Tender picks none, asks every later question with the pairs, and links the games into no frontend folder; where those
+systems answer alike (**unanimous**) the platform's emulator list and BIOS answer are their shared ones, and no game is
+started through the shared answer yet ([#2225](https://github.com/danielcopper/romm-tender/issues/2225) D8,
+[#2751](https://github.com/danielcopper/romm-tender/issues/2751) D3, D4). Where there is none, the platform is one
+Tender **cannot match**, one whose slug and folder in RomM **contradict** each other, one the source has **no system**
+for, one whose system is **not set up** on this machine, or one with none switched on and a **switched-off** one
+([#2751](https://github.com/danielcopper/romm-tender/issues/2751) D2), and nothing of it is downloaded. An installed
+game keeps the system its install record holds. Rules:
 [core-emulator-selection.md](docs/architecture/core-emulator-selection.md#a-platforms-system). _Avoid_: platform map,
 mapped system — there is no map.
 
@@ -1299,8 +1316,9 @@ and they are asked in this order:
 
 1. **Update** — an **install attempt** holds the update rule (`blocked_by_update`). Every endpoint that names the
    migration rule names this one too, and so does the migration itself (`migrate_retrodeck_files`).
-2. **Folder** — [Tender's folder](#tenders-folder) is unreachable (`folder_unreachable`, with its `state`). No endpoint
-   names it yet; each store that keeps files there names it at its own entry points.
+2. **Folder** — [Tender's folder](#tenders-folder) is unreachable (`folder_unreachable`, with its `state`). The firmware
+   use cases that write into the store or link into it name it; an install under the folder is held back on its own
+   instead (`InstallBounds`).
 3. **Migration** — a RetroDECK home migration is pending (`blocked_by_migration`).
 4. **Sync** — a library sync is in flight, running or cancelling (`sync_active`).
 5. **Prune** — a removed-game cleanup is running (`prune_active`). An endpoint that names this rule holds an

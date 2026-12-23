@@ -19,7 +19,7 @@ from fakes.fake_active_core_resolver import FakeActiveCoreResolver
 from fakes.fake_core_info_provider import FakeCoreInfoProvider, libretro_option, standalone_option
 from fakes.fake_disc_resolver import FakeDiscResolver
 from fakes.fake_emulator_sources import FakeSourcesReading
-from fakes.fake_platform_systems import RETRODECK_SOURCE, FakePlatformSystems
+from fakes.fake_platform_systems import FakePlatformSystems, platform_answer
 from fakes.fake_settings_persister import FakeSettingsPersister
 from fakes.fake_start_commands import FakeStartCommands
 from fakes.fake_unit_of_work import FakeUnitOfWork, FakeUnitOfWorkFactory
@@ -32,22 +32,22 @@ from domain.emulator_commands import options_to_payload
 from domain.emulator_pick import StoredPick
 from domain.emulator_sources import ArrangedSource
 from domain.launchability import (
+    FRONTEND_WOULD_NOT_LIST,
     NEEDS_INSTALLING,
-    NOT_A_LAUNCH_FILE,
-    NOT_THIS_EMULATOR,
+    NOT_ESTABLISHED,
     STARTS,
-    TAKES_NO_FOLDER,
     Launchability,
+    LaunchStatement,
 )
 from domain.platform_system import (
     NO_SYSTEM,
     SWITCHED_OFF,
-    PlatformSystem,
 )
 from domain.rom import Rom
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 from domain.start_command import (
     DESKTOP_FILE,
+    ENVIRONMENT_UNKNOWN,
     PLACEHOLDER_UNFILLED,
     SOURCE_STARTS_NO_GAMES,
     StartCommand,
@@ -101,6 +101,7 @@ def _seed_install(
             platform_slug=platform_slug,
             system=system or platform_slug,
             installed_at="2026-01-01T00:00:00+00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
     )
 
@@ -225,8 +226,16 @@ class TestGetPlatformCoreInfo:
             "emulators": options_to_payload(core_info.get_emulator_options("snes")["options"]),
             "emulator_data_available": True,
             "emulator_data_reason": None,
+            "emulator_data_system": None,
             "emulator_source": {"kind": "retrodeck", "starts_games": True},
-            "platform_system": {"state": "found", "source": "retrodeck", "system": "snes", "platform": "snes"},
+            "platform_system": {
+                "state": "found",
+                "source": "retrodeck",
+                "systems": ["snes"],
+                "slug": "snes",
+                "folder": "snes",
+                "platform": "snes",
+            },
             "active_core": "snes9x_libretro.so",
             "active_core_label": "Snes9x",
             "platform_core_label": None,
@@ -244,6 +253,7 @@ class TestGetPlatformCoreInfo:
             "emulators": [],
             "emulator_data_available": True,
             "emulator_data_reason": None,
+            "emulator_data_system": None,
             "emulator_source": None,
             "platform_system": None,
             "active_core": None,
@@ -376,8 +386,16 @@ class TestGetSystemCoreInfo:
             "emulators": options_to_payload(core_info.get_emulator_options("snes")["options"]),
             "emulator_data_available": True,
             "emulator_data_reason": None,
+            "emulator_data_system": None,
             "emulator_source": {"kind": "retrodeck", "starts_games": True},
-            "platform_system": {"state": "found", "source": "retrodeck", "system": "snes", "platform": "snes"},
+            "platform_system": {
+                "state": "found",
+                "source": "retrodeck",
+                "systems": ["snes"],
+                "slug": "snes",
+                "folder": "snes",
+                "platform": "snes",
+            },
             "active_core_label": "Snes9x",
             "start": {"state": "starts", "reason": None, "entry": "Snes9x"},
             "vanished_pick": None,
@@ -448,9 +466,7 @@ class TestAPlatformWithNoSystem:
         [(NO_SYSTEM, None, "no_platform_system"), (SWITCHED_OFF, "xbox360", "platform_system_off")],
     )
     def test_the_platform_page_says_why(self, event_loop, service, core_info, platform_systems, state, system, reason):
-        platform_systems.answers["xbox-360"] = PlatformSystem(
-            state, "xbox-360", "Xbox 360", system=system, source=RETRODECK_SOURCE
-        )
+        platform_systems.answers["xbox-360"] = platform_answer(state, "xbox-360", system, name="Xbox 360")
 
         result = event_loop.run_until_complete(service.get_system_core_info("xbox-360", "xbox-360"))
 
@@ -460,14 +476,16 @@ class TestAPlatformWithNoSystem:
         assert result["platform_system"] == {
             "state": state,
             "source": "retrodeck",
-            "system": system,
+            "systems": [] if system is None else [system],
+            "slug": "xbox-360",
+            "folder": None,
             "platform": "Xbox 360",
         }
         assert core_info.emulator_options_calls == []
 
     def test_a_game_page_says_why(self, event_loop, service, core_info, platform_systems, uow):
         _seed_rom(uow, rom_id=42, platform_slug="vic-20")
-        platform_systems.answers["vic-20"] = PlatformSystem(NO_SYSTEM, "vic-20", "VIC-20", source=RETRODECK_SOURCE)
+        platform_systems.answers["vic-20"] = platform_answer(NO_SYSTEM, "vic-20", name="VIC-20")
 
         result = event_loop.run_until_complete(service.get_platform_core_info(42))
 
@@ -481,7 +499,9 @@ class TestAPlatformWithNoSystem:
         assert result["platform_system"] == {
             "state": "found",
             "source": "retrodeck",
-            "system": "dreamcast",
+            "systems": ["dreamcast"],
+            "slug": "dc",
+            "folder": "dc",
             "platform": "dc",
         }
 
@@ -1138,7 +1158,10 @@ class TestGetEmulatorLaunches:
             ("ps3", "/roms/ps3/Game.iso", "RPCS3 Directory (Standalone)"),
         ]
 
-    def test_a_game_kept_as_a_folder_is_asked_about_its_folder(self, event_loop, service, core_info, active_core, uow):
+    def test_a_game_kept_as_a_folder_is_asked_about_its_recorded_file(
+        self, event_loop, service, core_info, active_core, uow
+    ):
+        """#2221 D3: the resolver is asked with the path Tender records, never the folder its own table finds."""
         _seed_rom(uow, rom_id=42, platform_slug="ps3")
         _seed_install(
             uow,
@@ -1151,7 +1174,9 @@ class TestGetEmulatorLaunches:
 
         event_loop.run_until_complete(service.get_emulator_launches(42))
 
-        assert core_info.launchability_calls == [("ps3", "/roms/ps3/Game.ps3", "RPCS3 Directory (Standalone)")]
+        assert core_info.launchability_calls == [
+            ("ps3", "/roms/ps3/Game.ps3/PS3_GAME/USRDIR/EBOOT.BIN", "RPCS3 Directory (Standalone)")
+        ]
 
     def test_a_multi_disc_game_is_asked_about_the_disc_it_starts(
         self, event_loop, service, core_info, active_core, disc_resolver, uow
@@ -1225,8 +1250,8 @@ class TestTheChosenEntrysLaunch:
             state=NEEDS_INSTALLING,
             entry="RPCS3 Directory (Standalone)",
             system="ps3",
-            file="Puppeteer.pkg",
             extension=".pkg",
+            content_path="/roms/ps3/Puppeteer/Puppeteer.pkg",
             install_in=("RPCS3 Game Serial (Standalone)",),
         )
 
@@ -1248,25 +1273,33 @@ class TestTheChosenEntrysLaunch:
             system="ps3",
             installed_at="2026-01-01T00:00:00+00:00",
             package_boot_file="/in/game/NPUB30000/USRDIR/EBOOT.BIN",
+            origin=InstallOrigin.DOWNLOADED,
         )
         uow.rom_installs.save(install)
 
-    def _not_listed(self, label: str) -> Launchability:
+    def _not_listed(self, label: str, path: str) -> Launchability:
         return Launchability(
-            state=NOT_A_LAUNCH_FILE,
+            state=STARTS,
             entry=label,
             system="ps3",
-            file="EBOOT.BIN",
             extension=".bin",
+            content_path=path,
             starts_from=(".iso", ".ps3"),
+            reason=FRONTEND_WOULD_NOT_LIST,
+            statements=(LaunchStatement(FRONTEND_WOULD_NOT_LIST),),
         )
+
+    def _states_the_list(self, launch) -> bool:
+        return any(statement["reason"] == FRONTEND_WOULD_NOT_LIST for statement in launch["statements"])
 
     def test_a_title_installed_from_a_package_is_not_held_to_the_accept_list(
         self, event_loop, service, core_info, active_core, uow
     ):
         self._seed_installed_title(uow)
         active_core.resolved[42] = _resolved(self._SHORTCUT, self._DIRECTORY, chosen=self._DIRECTORY)
-        core_info.launch_verdicts["RPCS3 Directory (Standalone)"] = self._not_listed("RPCS3 Directory (Standalone)")
+        core_info.launch_verdicts["RPCS3 Directory (Standalone)"] = self._not_listed(
+            "RPCS3 Directory (Standalone)", "/in/game/NPUB30000/USRDIR/EBOOT.BIN"
+        )
 
         result = event_loop.run_until_complete(service.get_platform_core_info(42))
 
@@ -1274,60 +1307,60 @@ class TestTheChosenEntrysLaunch:
             ("ps3", "/in/game/NPUB30000/USRDIR/EBOOT.BIN", "RPCS3 Directory (Standalone)")
         ]
         assert result["launch"]["state"] == STARTS
+        assert not self._states_the_list(result["launch"])
 
     def test_a_download_of_a_package_is_still_held_to_it(self, event_loop, service, core_info, active_core, uow):
         _seed_rom(uow, rom_id=42, platform_slug="ps3")
         _seed_install(uow, rom_id=42, file_path="/roms/ps3/G.bin", platform_slug="ps3")
         active_core.resolved[42] = _resolved(self._SHORTCUT, self._DIRECTORY, chosen=self._DIRECTORY)
-        core_info.launch_verdicts["RPCS3 Directory (Standalone)"] = self._not_listed("RPCS3 Directory (Standalone)")
+        core_info.launch_verdicts["RPCS3 Directory (Standalone)"] = self._not_listed(
+            "RPCS3 Directory (Standalone)", "/roms/ps3/G.bin"
+        )
 
         result = event_loop.run_until_complete(service.get_platform_core_info(42))
 
-        assert result["launch"]["state"] == NOT_A_LAUNCH_FILE
+        assert self._states_the_list(result["launch"])
 
     def test_each_entrys_verdict_for_an_installed_title_is_not_held_to_the_accept_list(
         self, event_loop, service, core_info, active_core, uow
     ):
         self._seed_installed_title(uow)
         active_core.resolved[42] = _resolved(self._SHORTCUT, self._DIRECTORY, chosen=self._DIRECTORY)
-        core_info.launch_verdicts["RPCS3 Directory (Standalone)"] = self._not_listed("RPCS3 Directory (Standalone)")
+        core_info.launch_verdicts["RPCS3 Directory (Standalone)"] = self._not_listed(
+            "RPCS3 Directory (Standalone)", "/in/game/NPUB30000/USRDIR/EBOOT.BIN"
+        )
 
         launches = event_loop.run_until_complete(service.get_emulator_launches(42))
 
-        assert STARTS in [launch["state"] for launch in launches]
-        assert NOT_A_LAUNCH_FILE not in [launch["state"] for launch in launches]
+        assert len(launches) == 2
+        assert not any(self._states_the_list(launch) for launch in launches)
 
-    def test_a_folder_game_whose_entry_takes_no_folder_is_refused_by_the_verdict_not_by_its_start(
-        self, event_loop, service, core_info, active_core, uow
+    def test_a_folder_game_under_an_entry_whose_command_states_no_distribution_environment_cannot_start(
+        self, event_loop, service, core_info, active_core, start_commands, uow
     ):
-        # Whether the entry takes a folder is the resolver's (#2195 D21 changed).
+        """#2221 D23 as changed 2026-11-26: asked about its launch file, and Play off for the unstated environment."""
+        eboot = "/roms/ps3/Game.ps3/PS3_GAME/USRDIR/EBOOT.BIN"
         _seed_rom(uow, rom_id=42, platform_slug="ps3")
-        _seed_install(
-            uow,
-            rom_id=42,
-            file_path="/roms/ps3/Game.ps3/PS3_GAME/USRDIR/EBOOT.BIN",
-            rom_dir="/roms/ps3/Game.ps3",
-            platform_slug="ps3",
-        )
+        _seed_install(uow, rom_id=42, file_path=eboot, rom_dir="/roms/ps3/Game.ps3", platform_slug="ps3")
         active_core.resolved[42] = _resolved(self._SHORTCUT, self._DIRECTORY, chosen=self._SHORTCUT)
         core_info.launch_verdicts["RPCS3 Shortcut (Standalone)"] = Launchability(
-            state=NOT_THIS_EMULATOR,
+            state=NOT_ESTABLISHED,
             entry="RPCS3 Shortcut (Standalone)",
             system="ps3",
-            file="Game.ps3",
-            extension=".ps3",
-            other_entries=("RPCS3 Directory (Standalone)",),
-            reason=TAKES_NO_FOLDER,
+            extension=".BIN",
+            content_path=eboot,
         )
+        start_commands.answers["RPCS3 Shortcut (Standalone)"] = StartRefused(ENVIRONMENT_UNKNOWN)
 
         result = event_loop.run_until_complete(service.get_platform_core_info(42))
 
-        assert result["start"] == {"state": "starts", "reason": None, "entry": "RPCS3 Shortcut (Standalone)"}
-        assert (result["launch"]["state"], result["launch"]["reason"], result["launch"]["other_entries"]) == (
-            NOT_THIS_EMULATOR,
-            TAKES_NO_FOLDER,
-            ["RPCS3 Directory (Standalone)"],
-        )
+        assert result["launch"]["state"] == NOT_ESTABLISHED
+        assert result["start"] == {
+            "state": "cannot_start",
+            "reason": ENVIRONMENT_UNKNOWN,
+            "entry": "RPCS3 Shortcut (Standalone)",
+        }
+        assert start_commands.asked == [("ps3", eboot, "RPCS3 Shortcut (Standalone)")]
 
     def test_the_answer_names_the_platform_as_the_game_page_does(self, event_loop, service, active_core, uow):
         # The sentences name the platform, never the system short name (#2195 D36).
@@ -1449,6 +1482,71 @@ class TestWhatTheResolversCommandSaysOfTheStart:
         assert start_commands.asked == [
             ("ps3", "/roms/ps3/Game.iso", "RPCS3 Shortcut (Standalone)"),
             ("ps3", "/roms/ps3/Game.iso", "RPCS3 Directory (Standalone)"),
+        ]
+
+    _FOLDER = "/roms/ps3/Game.ps3"
+    _EBOOT = f"{_FOLDER}/PS3_GAME/USRDIR/EBOOT.BIN"
+
+    def _kept_as_a_folder(self, uow: FakeUnitOfWork, core_info: FakeCoreInfoProvider) -> None:
+        _seed_rom(uow, rom_id=42, platform_slug="ps3")
+        _seed_install(uow, rom_id=42, file_path=self._EBOOT, rom_dir=self._FOLDER, platform_slug="ps3")
+        core_info.launch_verdicts[self._DIRECTORY.label] = Launchability(
+            state=STARTS,
+            entry=self._DIRECTORY.label,
+            system="ps3",
+            extension=".BIN",
+            content_path=self._EBOOT,
+            mounted_disc=self._FOLDER,
+        )
+
+    def test_the_pages_command_is_asked_with_the_folder_the_emulator_mounts(
+        self, event_loop, service, core_info, active_core, start_commands, uow
+    ):
+        """#2221 D3: the page asks the command the start asks, with the folder the resolver names."""
+        self._kept_as_a_folder(uow, core_info)
+        active_core.resolved[42] = _resolved(self._DIRECTORY, chosen=self._DIRECTORY)
+
+        event_loop.run_until_complete(service.get_platform_core_info(42))
+
+        assert core_info.launchability_calls == [("ps3", self._EBOOT, self._DIRECTORY.label)]
+        assert start_commands.asked == [("ps3", self._FOLDER, self._DIRECTORY.label)]
+
+    def test_a_page_for_a_game_not_installed_takes_no_reading_of_the_sources(
+        self, event_loop, service, core_info, active_core, uow
+    ):
+        _seed_rom(uow, rom_id=42, platform_slug="ps3")
+        active_core.resolved[42] = _resolved(self._DIRECTORY, chosen=self._DIRECTORY)
+
+        result = event_loop.run_until_complete(service.get_platform_core_info(42))
+
+        assert result["launch"] is None
+        assert core_info.readings_taken == 0
+
+    def test_the_pages_verdict_and_command_are_asked_in_one_reading(
+        self, event_loop, service, core_info, active_core, start_commands, uow
+    ):
+        self._installed(uow)
+        active_core.resolved[42] = _resolved(self._DIRECTORY, chosen=self._DIRECTORY)
+
+        event_loop.run_until_complete(service.get_platform_core_info(42))
+
+        (reading,) = core_info.launchability_readings
+        assert reading is not None
+        (command_reading,) = start_commands.readings
+        assert command_reading is reading
+
+    def test_the_menu_asks_each_entrys_command_with_what_that_entrys_emulator_mounts(
+        self, event_loop, service, core_info, active_core, start_commands, uow
+    ):
+        """The Shortcut entry names no mounted disc, so its command is asked with the recorded file (#2221 D3)."""
+        self._kept_as_a_folder(uow, core_info)
+        active_core.resolved[42] = _resolved(self._SHORTCUT, self._DIRECTORY)
+
+        event_loop.run_until_complete(service.get_emulator_launches(42))
+
+        assert start_commands.asked == [
+            ("ps3", self._EBOOT, self._SHORTCUT.label),
+            ("ps3", self._FOLDER, self._DIRECTORY.label),
         ]
 
     def test_a_game_the_answering_source_starts_no_game_through_cannot_start_and_asks_nothing(

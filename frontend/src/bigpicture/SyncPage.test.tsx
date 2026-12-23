@@ -65,7 +65,7 @@ vi.mock("../utils/syncManager", () => ({
 }));
 
 // The wide frame reaches Steam's tabbed page, its scroll panel and its
-// controller glyphs through this module, which is a webpack probe with no answer
+// controller glyphs through this module, which is a search with no answer
 // under happy-dom. Every export is named: Vitest throws on an import of a name a
 // mock factory omits.
 vi.mock("../utils/deckyUiInternals", () => ({
@@ -1431,6 +1431,17 @@ describe("SyncPage", () => {
       const rows = rowTexts(container, "run-unit-");
       expect(rows[0]).toContain("12 ROMs");
       expect(rows[0]).toContain("collection");
+    });
+
+    it("a waiting platform whose count RomM did not give shows no count", async () => {
+      seedRunUnits([planUnit({ id: 3, type: "platform", name: "Arcade", rom_count: null })], "run-live");
+      setSyncProgress({ running: true, stage: "fetching", step: 0, totalSteps: 1, message: "", runId: "run-live" });
+      const { container } = await renderPage();
+
+      const rows = rowTexts(container, "run-unit-");
+      expect(rows[0]).toContain("Arcade");
+      expect(rows[0]).not.toMatch(/\bROMs?\b/);
+      expect(rows[0]).toContain("—");
     });
 
     it("with no rows the frame's own detail line takes their place (#1814)", async () => {

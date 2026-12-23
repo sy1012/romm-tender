@@ -29,6 +29,7 @@ import pytest
 from _factories import (
     _make_application,
     _make_conflict_rules,
+    _make_install_bounds,
     _make_prune_conflicts,
     _make_retry,
     _make_services_bundle,
@@ -50,6 +51,7 @@ from fakes.fake_listing_replacer import FakeListingReplacer
 from fakes.fake_migration_file_store import FakeMigrationFileStore
 from fakes.fake_package_install import FakePackageInstallControl, FakePackageInstallReader
 from fakes.fake_platform_core_reader import FakePlatformCoreReader
+from fakes.fake_platform_switches import FakePlatformSwitches
 from fakes.fake_platform_systems import FakePlatformSystems
 from fakes.fake_release_download import FakeReleaseDownload
 from fakes.fake_renderer_gc import FakeRendererGc
@@ -77,12 +79,13 @@ from adapters.update_attempt import UpdateAttemptFileAdapter
 from adapters.update_staging import UpdateStagingAdapter
 from bootstrap import LibraryWiring, ServicesBundle, wire_library
 from domain.bios_file import BiosFile
+from domain.platform_system import system_key
 from domain.refusal import DomainRefused, NamedDomainRefused
 from domain.rom import Rom
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 from domain.rom_save_sync_state import FileSyncState, RomSaveSyncState
 from domain.update_release import LatestRelease, ReleaseTarball
-from host import CallDispatcher, HostStatus
+from host import CallDispatcher
 from host.dispatch import route_names
 from host.protocol import REASON_BACKEND_EXCEPTION, TYPE_ERROR, TYPE_REPLY
 from lib.errors import (
@@ -105,7 +108,7 @@ from lib.errors import (
 )
 from lib.partial_failure import PartialFailure
 from main import Endpoints
-from services.artwork import ArtworkService, ArtworkServiceConfig
+from services.artwork import ArtworkOrphanSweep, ArtworkOrphanSweepConfig, ArtworkService, ArtworkServiceConfig
 from services.connection import ConnectionService, ConnectionServiceConfig
 from services.cores import CoreService, CoreServiceConfig
 from services.downloads import (
@@ -201,30 +204,19 @@ class _AwaitableService:
         return _hand_back
 
 
-class _RaisingHostStatus:
-    """The host's record of this run, raising *exc* at every read."""
-
-    def __init__(self, exc: BaseException) -> None:
-        self._exc = exc
-
-    def __getattr__(self, name: str) -> Any:
-        raise self._exc
-
-
 def _every_service(service: object) -> ServicesBundle:
     return _make_services_bundle(**{field.name: service for field in dataclasses.fields(ServicesBundle)})
 
 
 def _dispatcher_raising(exc: BaseException) -> CallDispatcher:
     """The real dispatcher over the real ``Endpoints``, with *exc* raised behind every route."""
-    host_status = cast("HostStatus", _RaisingHostStatus(exc))
-    endpoints = Endpoints(_make_application(_every_service(_RaisingService(exc))), host_status)
+    endpoints = Endpoints(_make_application(_every_service(_RaisingService(exc))))
     return CallDispatcher(endpoints, LOGGER)
 
 
 def _dispatcher_answering(result: Any, *, awaitable: bool) -> CallDispatcher:
     services = _every_service(_AnsweringService(result, awaitable=awaitable))
-    endpoints = Endpoints(_make_application(services), HostStatus())
+    endpoints = Endpoints(_make_application(services))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -452,7 +444,7 @@ async def _answer_later(result: Any) -> Any:
 
 
 def _dispatcher_handing_back(make: Any) -> CallDispatcher:
-    endpoints = Endpoints(_make_application(_every_service(_AwaitableService(make))), HostStatus())
+    endpoints = Endpoints(_make_application(_every_service(_AwaitableService(make))))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -582,7 +574,7 @@ def _dispatcher_over_game_process(control: FakeGameProcessControlAdapter) -> Cal
             log_debug=MagicMock(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(game_process_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(game_process_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -637,7 +629,7 @@ def _dispatcher_over_connection(romm_api: MagicMock, settings: dict[str, Any], p
             conflict_rules=_make_conflict_rules(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(connection_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(connection_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -706,13 +698,14 @@ def _dispatcher_over_rom_removal(uow: FakeUnitOfWork, rom_files: FakeRomFileStor
             clock=FakeClock(),
             emit=FakeEventSink().emit,
             rom_file_store=rom_files,
-            retrodeck_folders=FakeRetroDeckFolders(roms="/retrodeck/roms"),
+            install_bounds=_make_install_bounds(FakeRetroDeckFolders(roms="/retrodeck/roms")),
             download_queue_cleanup=None,
+            active_downloads=set,
             uow_factory=FakeUnitOfWorkFactory(uow),
             conflict_rules=_make_conflict_rules(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(rom_removal_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(rom_removal_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -744,6 +737,7 @@ class TestTheBulkUninstallOnTheWire:
                         platform_slug="n64",
                         system="n64",
                         installed_at="2025-01-01T00:00:00",
+                        origin=InstallOrigin.DOWNLOADED,
                     )
                 )
         rom_files.remove_file_failures.add("/retrodeck/roms/n64/game_2.z64")
@@ -781,7 +775,7 @@ class TestTheSessionStartRefusalOnTheWire:
 
     async def test_an_unknown_rom(self):
         service = _playtime_service_over(FakeUnitOfWork())
-        endpoints = Endpoints(_make_application(_make_services_bundle(playtime_service=service)), HostStatus())
+        endpoints = Endpoints(_make_application(_make_services_bundle(playtime_service=service)))
 
         message = json.loads(await CallDispatcher(endpoints, LOGGER).dispatch(1, "record_session_start", [42]))
         await asyncio.gather(*service._flush_tasks)
@@ -791,7 +785,7 @@ class TestTheSessionStartRefusalOnTheWire:
 
 def _dispatcher_over_saves(service: Any) -> CallDispatcher:
     """The real dispatcher over ``Endpoints`` whose save use cases are the real ``SaveService``."""
-    endpoints = Endpoints(_make_application(_make_services_bundle(save_sync_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(save_sync_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1277,9 +1271,10 @@ def _dispatcher_over_library(romm_api: FakeRommApi, events: FakeEventSink, home:
             running_rom_ids=FakeRunningRomIds(),
             refiling=FakeListingRefiler(),
             platform_listing=FakeListingReplacer(),
+            platform_switches=FakePlatformSwitches(),
         ),
     ).service
-    endpoints = Endpoints(_make_application(_make_services_bundle(sync_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(sync_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1346,13 +1341,14 @@ def _dispatcher_over_cleanup(uow_factory: Any, events: FakeEventSink) -> tuple[C
             drift_probe=MagicMock(),
             running_rom_ids=FakeRunningRomIds(),
             remove_installed_files=MagicMock(),
+            install_bounds=_make_install_bounds(FakeRetroDeckFolders(), uow_factory),
             settings={},
             run_claim=prune_conflicts,
             conflict_rules=_make_conflict_rules(prune_conflicts=prune_conflicts),
             artwork_job=FakeShortcutArtworkJob(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(prune_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(prune_service=service)))
     return CallDispatcher(endpoints, LOGGER), service
 
 
@@ -1456,6 +1452,7 @@ def _dispatcher_over_firmware(
                     platform_firmware_resolver=resolver,
                     platform_systems=FakePlatformSystems(),
                     prepare_folder=lambda: "/tender",
+                    not_current_refusal=lambda: lambda folder: None,
                     uow_factory=FakeUnitOfWorkFactory(uow),
                     clock=FakeClock(),
                     data_dir="/data",
@@ -1472,7 +1469,7 @@ def _dispatcher_over_firmware(
             refiling=FakeListingRefiler(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(firmware_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(firmware_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1591,7 +1588,7 @@ def _dispatcher_over_update_install(
             log_debug=lambda msg: None,
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(update_install_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(update_install_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1607,7 +1604,7 @@ def _dispatcher_over_update_output(journal: FakeJournal, started_at: str | None)
             logger=LOGGER,
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(update_output_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(update_output_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1682,7 +1679,7 @@ def _dispatcher_over_steamgrid(api_key: str = "sgdb-key", uow: FakeUnitOfWork | 
             cover=FakeCoverSlotReader(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(sgdb_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(sgdb_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1778,20 +1775,31 @@ def _dispatcher_over_artwork(romm_api: FakeRommApi) -> CallDispatcher:
         )
     steam_config = MagicMock()
     steam_config.grid_dir.return_value = "/steam/grid"
+    file_store = FakeCoverArtFileStore()
     service = ArtworkService(
         config=ArtworkServiceConfig(
             romm_api=romm_api,
             steam_config=steam_config,
-            cover_art_file_store=FakeCoverArtFileStore(),
+            cover_art_file_store=file_store,
             cover_cache_dir="/runtime/covers",
             loop=asyncio.get_running_loop(),
             logger=LOGGER,
             get_pending_sync=dict,
             uow_factory=FakeUnitOfWorkFactory(uow=uow),
             conflict_rules=_make_conflict_rules(),
+            orphan_sweep=ArtworkOrphanSweep(
+                config=ArtworkOrphanSweepConfig(
+                    steam_config=steam_config,
+                    cover_art_file_store=file_store,
+                    cover_cache_dir="/runtime/covers",
+                    loop=asyncio.get_running_loop(),
+                    logger=LOGGER,
+                    uow_factory=FakeUnitOfWorkFactory(uow=uow),
+                ),
+            ),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(artwork_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(artwork_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1852,7 +1860,7 @@ def _dispatcher_over_cores(settings: dict[str, Any], persister: FakeSettingsPers
             conflict_rules=_make_conflict_rules(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(core_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(core_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1911,7 +1919,7 @@ def _dispatcher_over_migration(store: FakeMigrationFileStore, uow: FakeUnitOfWor
             conflict_rules=_make_conflict_rules(),
         )
     )
-    endpoints = Endpoints(_make_application(_make_services_bundle(migration_service=service)), HostStatus())
+    endpoints = Endpoints(_make_application(_make_services_bundle(migration_service=service)))
     return CallDispatcher(endpoints, LOGGER)
 
 
@@ -1935,6 +1943,7 @@ def _install_at(uow: FakeUnitOfWork, rom_id: int, file_path: str) -> None:
                 platform_slug="n64",
                 system="n64",
                 installed_at="2025-01-01T00:00:00",
+                origin=InstallOrigin.DOWNLOADED,
             )
         )
 
@@ -2060,7 +2069,9 @@ def _dispatcher_over_adoption(world: _AdoptionWorld) -> CallDispatcher:
             retrodeck_folders=folders,
             install_recorder=recorder,
             m3u_support=lambda system_name: True,
-            system_extensions=lambda system_name, reading=None: world.system_extensions.get(system_name, frozenset()),
+            system_extensions=lambda system_name, reading=None: world.system_extensions.get(
+                system_key(system_name) or "", frozenset()
+            ),
             system_known=lambda system_name: None,
             save_locations=FakeSaveLocationReader(saves_root="/saves", states_root="/states"),
             active_core=FakeActiveCoreResolver(default=(None, None)),
@@ -2130,13 +2141,13 @@ def _dispatcher_over_adoption(world: _AdoptionWorld) -> CallDispatcher:
             retrodeck_folders=folders,
             target_gate=adoption.check_download_target,
             uow_factory=uow_factory,
-            rom_remover=lambda: _remove_nothing,
+            rom_remover=_remove_nothing,
             conflict_rules=download_rules,
             extra_content_offer=MagicMock(),
         )
     )
     services = _make_services_bundle(download_service=downloads, rom_adoption_service=adoption)
-    return CallDispatcher(Endpoints(_make_application(services), HostStatus()), LOGGER)
+    return CallDispatcher(Endpoints(_make_application(services)), LOGGER)
 
 
 async def _answer(dispatcher: CallDispatcher, route: str, args: list[Any]) -> Any:

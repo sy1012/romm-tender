@@ -1,4 +1,4 @@
-"""RomInstallRecorder — the row, the path a start is asked with, and the size it records.
+"""RomInstallRecorder — the row, the path a launch verdict is asked with, and the size it records.
 
 The recorder is the one path both a completed download and an adoption reach an
 install through, so these cases hold for both.
@@ -11,6 +11,7 @@ from fakes.fake_unit_of_work import FakeUnitOfWork, FakeUnitOfWorkFactory
 from fakes.system_time import FakeClock
 
 from domain.rom import Rom
+from domain.rom_install import InstallOrigin
 from services.rom_install_recorder import RomInstallRecorder, RomInstallRecorderConfig
 
 
@@ -60,6 +61,7 @@ class TestEveryInstallIsRecordedAndBaked:
             file_path=file_path,
             rom_dir=rom_dir,
             system=system,
+            origin=InstallOrigin.DOWNLOADED,
             cleanup=cleanup,
         )
 
@@ -81,9 +83,8 @@ class TestEveryInstallIsRecordedAndBaked:
         assert install is not None
         assert install.rom_dir == "/roms/ps3/Puppeteer"
 
-    def test_a_ps3_folder_starts_with_its_directory_end_to_end(self, harness):
-        # Recorded, then resolved through the real DiscLaunchResolver a start
-        # uses: the folder, named as ES-DE scans it, is the path asked with.
+    def test_a_ps3_game_kept_as_a_folder_is_asked_about_its_recorded_launch_file_end_to_end(self, harness):
+        # The folder the emulator gets is the resolver's answer, never this seam's (#2221 D3).
         from services.disc_launch_resolver import DiscLaunchResolver, DiscLaunchResolverConfig
 
         rom_dir = "/roms/ps3/MyGame.ps3"
@@ -100,7 +101,7 @@ class TestEveryInstallIsRecordedAndBaked:
                 logger=logging.getLogger("test_rom_install_recorder"),
             ),
         )
-        assert resolver.resolve_for_install(install, None) == rom_dir
+        assert resolver.resolve_for_install(install, None) == eboot
 
 
 class TestTheSizeAnInstallRecords:
@@ -115,6 +116,7 @@ class TestTheSizeAnInstallRecords:
             file_path="/roms/gc/Game.rvz/Game.rvz",
             rom_dir="/roms/gc/Game.rvz",
             system="gc",
+            origin=InstallOrigin.DOWNLOADED,
             cleanup=lambda: None,
         )
         return harness._uow.rom_installs.get(42), harness._uow.roms.get(42)
@@ -142,3 +144,23 @@ class TestTheSizeAnInstallRecords:
         install, _rom = self._record(harness, {"fs_size_bytes": 0})
 
         assert install.fetched_size_bytes is None
+
+
+class TestTheOriginAnInstallRecords:
+    @pytest.mark.parametrize("origin", list(InstallOrigin))
+    def test_the_row_carries_the_origin_its_caller_names_under_no_tender_folder(self, harness, origin):
+        _seed_rom(harness._uow, 42)
+
+        harness._install_recorder.do_record_install(
+            rom_id=42,
+            rom_detail={"platform_slug": "snes"},
+            file_path="/roms/snes/Game.sfc",
+            rom_dir=None,
+            system="snes",
+            origin=origin,
+            cleanup=lambda: None,
+        )
+
+        install = harness._uow.rom_installs.get(42)
+        assert install is not None
+        assert (install.origin, install.folder) == (origin, None)

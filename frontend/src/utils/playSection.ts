@@ -16,6 +16,7 @@ import type {
   EmulatorStart,
   GameLaunch,
   PlatformSystemAnswer,
+  UnlistedSystem,
   SaveStatus,
   SaveSyncDisplay,
   VanishedPick,
@@ -60,6 +61,7 @@ export interface CoreInfoFields {
   emulatorDataAvailable: boolean;
   /** Why there is no emulator list, and which source answered; see {@link CoreInfo}. */
   emulatorDataReason: EmulatorDataReason | null;
+  emulatorDataSystem: UnlistedSystem | null;
   emulatorSource: AnsweringSource | null;
   emulatorPlatformSystem: PlatformSystemAnswer | null;
   platformCoreLabel: string | null;
@@ -116,8 +118,8 @@ export function applySaveSyncDisplay(
  *  stale warning standing would assert what nothing can establish any more. A
  *  payload carrying no answer projects to `null`, and the caller writes nothing.
  *
- *  That is the same split `panelState.biosFieldsFromCache` draws off the same
- *  payload; a divergence would leave the badge and the BIOS tab disagreeing
+ *  That is the same split `biosReadState.biosFieldsFromCache` draws off the same
+ *  payload; a divergence would leave the badge and the BIOS view disagreeing
  *  about whether a question was answered.
  *
  *  Core data is sourced separately via `extractCoreInfo`. */
@@ -152,6 +154,7 @@ export function extractCoreInfo(coreInfo: CoreInfo): CoreInfoFields {
     emulators,
     emulatorDataAvailable: coreInfo.emulator_data_available,
     emulatorDataReason: coreInfo.emulator_data_reason,
+    emulatorDataSystem: coreInfo.emulator_data_system,
     emulatorSource: coreInfo.emulator_source,
     emulatorPlatformSystem: coreInfo.platform_system,
     platformCoreLabel: coreInfo.platform_core_label ?? null,
@@ -161,6 +164,11 @@ export function extractCoreInfo(coreInfo: CoreInfo): CoreInfoFields {
     startCheck: { state: "answered" },
     vanishedPick: coreInfo.vanished_pick,
   };
+}
+
+export function formatAchievementCount(earned: number | null, total: number): string {
+  if (earned === null) return total > 0 ? `${total}` : "\u2014";
+  return total > 0 ? `${earned}/${total}` : `${earned}`;
 }
 
 /** Promise that rejects after `ms` milliseconds. Pair with `Promise.race` to

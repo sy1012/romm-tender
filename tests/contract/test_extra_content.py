@@ -22,7 +22,7 @@ import pytest
 from fakes.fake_extra_content_reader import FakeExtraContentReader
 
 from domain.extra_content import ExtraContentFolders
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 
 from ._seed import seed_rom
 
@@ -102,6 +102,7 @@ def _seed_folder_install(harness, rom_id: int = 1) -> str:
                 platform_slug="gba",
                 system="gba",
                 installed_at="2026-11-17T00:00:00",
+                origin=InstallOrigin.DOWNLOADED,
             )
         )
     return game_dir

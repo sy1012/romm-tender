@@ -277,6 +277,23 @@ class TestFailedStartUpSteps:
     def test_a_clean_start_records_none(self):
         assert HostStatus().failed_startup_steps == []
 
+    async def test_the_start_up_line_points_at_the_failures_logged_above(
+        self, tmp_path, recorder, default_sigterm, caplog
+    ):
+        status = HostStatus()
+        status.record_failed_step("prune_orphaned_cover_cache")
+
+        with caplog.at_level(logging.WARNING, logger=LOGGER.name):
+            await _run(tmp_path, recorder, status, free_port())
+
+        assert "host: 1 start-up step(s) failed; each is logged above with its traceback" in caplog.messages
+
+    async def test_a_clean_start_says_nothing_about_failed_steps(self, tmp_path, recorder, default_sigterm, caplog):
+        with caplog.at_level(logging.WARNING, logger=LOGGER.name):
+            await _run(tmp_path, recorder, HostStatus(), free_port())
+
+        assert not [message for message in caplog.messages if "start-up step(s) failed" in message]
+
 
 class TestLoadingThePanelIntoSteam:
     """The composition seam: the run loads the panel, and stops loading it when it ends."""
@@ -286,7 +303,7 @@ class TestLoadingThePanelIntoSteam:
     ):
         page = FakePage(
             marker_expression=marker_present_expression(MARKER),
-            ready_expression=choose_bundles(decky_is_serving=False).ready_when,
+            ready_when=choose_bundles(None).ready_when,
         )
         debugger = FakeDebugger(page)
         await debugger.start()
@@ -333,7 +350,7 @@ class TestLoadingThePanelIntoSteam:
     ):
         page = FakePage(
             marker_expression=marker_present_expression(MARKER),
-            ready_expression=choose_bundles(decky_is_serving=False).ready_when,
+            ready_when=choose_bundles(None).ready_when,
             running_apps=["Celeste"],
         )
         debugger = FakeDebugger(page)
@@ -390,7 +407,7 @@ class TestLoadingThePanelIntoSteam:
     ):
         page = FakePage(
             marker_expression=marker_present_expression(MARKER),
-            ready_expression=choose_bundles(decky_is_serving=False).ready_when,
+            ready_when=choose_bundles(None).ready_when,
             running_apps=["Celeste"],
         )
         page.marker = True
@@ -442,7 +459,7 @@ class TestLoadingThePanelIntoSteam:
     ):
         page = FakePage(
             marker_expression=marker_present_expression(MARKER),
-            ready_expression=choose_bundles(decky_is_serving=False).ready_when,
+            ready_when=choose_bundles(None).ready_when,
         )
         debugger = FakeDebugger(page)
         await debugger.start()
@@ -479,7 +496,7 @@ class TestTheStepBeforeTheDetach:
     async def _run_with_step(tmp_path, recorder, status, before_detach) -> FakeDebugger:
         page = FakePage(
             marker_expression=marker_present_expression(MARKER),
-            ready_expression=choose_bundles(decky_is_serving=False).ready_when,
+            ready_when=choose_bundles(None).ready_when,
         )
         debugger = FakeDebugger(page)
         await debugger.start()
@@ -575,7 +592,7 @@ class TestSteamsDebuggerMarker:
         self._steam_home(tmp_path)
         page = FakePage(
             marker_expression=marker_present_expression(MARKER),
-            ready_expression=choose_bundles(decky_is_serving=False).ready_when,
+            ready_when=choose_bundles(None).ready_when,
         )
         debugger = FakeDebugger(page)
         await debugger.start()
@@ -607,7 +624,7 @@ class TestSteamsDebuggerMarker:
         self._steam_home(tmp_path)
         page = FakePage(
             marker_expression=marker_present_expression(MARKER),
-            ready_expression=choose_bundles(decky_is_serving=False).ready_when,
+            ready_when=choose_bundles(None).ready_when,
         )
         debugger = FakeDebugger(page)
         await debugger.start()

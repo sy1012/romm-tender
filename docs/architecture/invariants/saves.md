@@ -17,7 +17,8 @@ and binds, and the other areas: [the register's index](index.md).
   the other device's newer save without a conflict; one that keeps the file open writes the session into the copy moved
   aside ([A game that is running](../save-file-sync-architecture.md#a-game-that-is-running)). The exempt paths run
   before the start or after it: a conflict the launch check resolves is passed `before_start` from the launch prompts'
-  `resolveConflicts` — `gamepadLaunchPrompts`', and in the desktop dev build `desktopLaunchPrompts`' — never inferred.
+  `resolveConflicts` — `gamepadLaunchPrompts`', and in the desktop dev build `desktopLaunchPrompts`' — never inferred;
+  outside a start, `desktopResolveConflicts` and `desktopSlotConflictDialog` pass `beforeStart=false`.
   `tests/services/saves/test_running_game.py` pins the sweep's skip and its sentence, each refused press and the same
   press with the game not running, the platform delete, the follow on the status read, the local-save check and the
   platform count, the two exempt syncs, the conflict resolved before a start, and the stop of a sweep's and a Sync
@@ -35,10 +36,9 @@ and binds, and the other areas: [the register's index](index.md).
 - **Every save operation sends RomM the device id `SyncEngine.live_device_id` answers — registered or healed a moment
   before — and no other** — check + test + prompt-only
 
-  `RommSaveApi.list_saves`, the sync logic (`do_sync_rom_saves`, `MatrixExecutor.sync_rom_saves`) and the save
-  transfer's steps that name the device (`SaveTransfer.download_save_file`, `upload_save_file`,
-  `acknowledge_server_head`, `adopt_server_head`) take a `LiveDeviceId`, only that entry builds one, and no save service
-  but `SyncEngine` holds the `DeviceRegistry`
+  `RommSaveApi.list_saves`, the sync logic (`MatrixExecutor.sync_rom_saves`) and the save transfer's steps that name the
+  device (`SaveTransfer.download_save_file`, `upload_save_file`, `acknowledge_server_head`, `adopt_server_head`) take a
+  `LiveDeviceId`, only that entry builds one, and no save service but `SyncEngine` holds the `DeviceRegistry`
 
   RomM answers a listing without a device id with no sync row for this device on any save, so the decision reads every
   save as one this device never touched (the never-touched rows of the decision table, among them a conflict on a save
@@ -57,20 +57,21 @@ and binds, and the other areas: [the register's index](index.md).
   `getattr`, a function that builds one and is defined inside the entry itself, a `# type: ignore` or
   `# pyright: ignore` that hands a plain `str` to a parameter typed `LiveDeviceId`, or `tests/`, where building one is
   how a test hands an id over. `tests/services/saves/test_device_registry_holder.py` reads every module under
-  `services/saves/` and fails on an annotation naming `DeviceRegistry` anywhere but `SyncEngineConfig` and on a
-  `DeviceRegistry(...)` assigned to an attribute of `self`; an unannotated parameter or attribute holding one, and a
-  registry reached through another object, pass it. What the script and the test miss is listed in their docstrings.
-  Prompt-only: each save operation calls the entry once, before its first request to RomM, and hands the id down; and a
-  new request that names the device takes the id from there — `upload_save`, `download_save_content`, `negotiate_sync`
-  and `confirm_download` take a plain `str`, and are reached today only through code that holds a `LiveDeviceId`
+  `services/saves/` and `bootstrap/saves.py`, which builds the registry, and fails on an annotation naming
+  `DeviceRegistry` anywhere but `SyncEngineConfig` and on a `DeviceRegistry(...)` assigned to an attribute of `self`; an
+  unannotated parameter or attribute holding one, and a registry reached through another object, pass it. What the
+  script and the test miss is listed in their docstrings. Prompt-only: each save operation calls the entry once, before
+  its first request to RomM, and hands the id down; and a new request that names the device takes the id from there —
+  `upload_save`, `download_save_content`, `negotiate_sync` and `confirm_download` take a plain `str`, and are reached
+  today only through code that holds a `LiveDeviceId`
 - **Every read-mutate-write of a `RomSaveSyncState` runs under `SyncEngine.rom_lock(rom_id)`** — test + prompt-only —
   the sync paths, `get_save_status`, the slot list, the three slot mutations, copy to slot, rolling back to a save
   version, the removed-game cleanup, deleting a ROM's or a platform's local saves and counting a platform's, the passes
-  that record each installed ROM's save directory, the local-save check (`check_local_drift`) and the SAVES tab's read
+  that record each installed ROM's save directory, the local-save check (`check_local_drift`) and the save-surface read
   with save sync off (`get_local_save_files`) hold the lock (the count, the record passes, the check and that read for
   the directory follow, not for a write of the save state), and following a moved save directory runs inside the lock of
-  whichever holder calls it. Tests pin the status
-  (`tests/services/saves/test_status.py::TestGetSaveStatusRomLockSerialization`), the three slot mutations
+  whichever holder calls it ([Per-rom asyncio.Lock](../save-file-sync-architecture.md#per-rom-asynciolock)). Tests pin
+  the status (`tests/services/saves/test_status.py::TestGetSaveStatusRomLockSerialization`), the three slot mutations
   (`tests/services/saves/test_slots.py::TestSlotMutationLocking`), the slot list
   (`test_slots.py::TestSaveSlotsUnderRomLock`), a sync
   (`tests/services/saves/test_service.py::TestPerRomLockSerialization::test_per_rom_lock_serializes_concurrent_sync`),
@@ -96,10 +97,10 @@ and binds, and the other areas: [the register's index](index.md).
   refusal is enforced at five call sites — the three per-ROM entry points, which report the refusal via
   `sync_engine/_shape_refusal.py`'s `live_save_answer` / `refuse_unsyncable`, the whole-library sweep, which asks the
   same refusal of every installed ROM it does not pass over as running through `SweepTally.passes_over` and counts what
-  it passed over by the refusal's reason, and `MatrixExecutor.sync_rom_saves` (reached through
-  `SyncEngine.do_sync_rom_saves`), the backstop behind them all. A sixth entry point added without `refuse_unsyncable`
-  or the backstop goes green, and its failure is silent because a per-game probe for a shared card finds nothing and
-  reports "no saves". The backstop is pinned by the ABSENCE of a server round-trip
+  it passed over by the refusal's reason, and `MatrixExecutor.sync_rom_saves`, the backstop behind them all. A sixth
+  entry point added without `refuse_unsyncable` or the backstop goes green, and its failure is silent because a per-game
+  probe for a shared card finds nothing and reports "no saves". The backstop is pinned by the ABSENCE of a server
+  round-trip
   (`tests/services/saves/test_save_shape_gate.py::TestTheRefusalIsASkipAndNotAFailure::test_the_matrix_backstop_asks_romm_nothing_for_a_refusing_answer`,
   which calls it directly beside a control), because everything downstream of it is redundantly safe — a refusing answer
   carries no names, so nothing is probed or grouped even without it. The five write paths refuse for themselves. Four
@@ -113,9 +114,9 @@ and binds, and the other areas: [the register's index](index.md).
   nothing pins the list: a sixth write path that keys its refusal on `saves_dir` instead writes into a directory the
   answer never offered a sync. The same holds for following a moved directory first: `SyncEngine.follow_save_directory`
   is called before any local file is looked at by the sync, write, delete, count and status paths that
-  `docs/architecture/save-file-sync-architecture.md` lists: the four sync paths, the five write paths, the two deletes,
-  the two counting reads (`count_platform_saves`, `get_save_status`), the local-save check (`check_local_drift`) and the
-  SAVES tab's read with save sync off (`get_local_save_files`), and a new reader of local save files that skips it looks
+  [Following a Moved Save Directory](../save-file-sync-architecture.md#following-a-moved-save-directory) lists — the
+  four sync paths, the five write paths, the two deletes, the two counting reads, the local-save check and the save
+  surfaces' read with save sync off (`get_local_save_files`) — and a new reader of local save files that skips it looks
   in the directory the files have just left — nothing mechanical finds such a reader. (2) A configuration-role file is
   excluded by `SaveAnswer.synced_files` and included by `owned_files`, which is what a directory move must carry — a
   caller reading `components` directly gets neither rule, and syncing Saturn's `.smpc` overwrites the console settings

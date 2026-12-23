@@ -23,6 +23,7 @@ import {
   type Located,
 } from "./watcher/elementSelectors";
 import { createStickyPlayBarController, type StickyPlayBarController } from "./watcher/stickyPlayBarController";
+import { PLAY_BAR_ROW_HEIGHT } from "./gameview/styles";
 
 interface ViewProps {
   appId: number;
@@ -100,7 +101,7 @@ function attachToDesktopWindow(page: DesktopGamePage, deskWin: Window): () => vo
   const ledger = new DomRestorationLedger();
   let stickyController: StickyPlayBarController | null = null;
   let visit: Visit | null = null;
-  // `undefined` until looked up: the lookup walks Steam's module registry, and
+  // `undefined` until looked up: the lookup walks Steam's modules, and
   // its answer does not change within a JS context.
   let client: ReactClientModule | null | undefined;
   const failedMounts = new Set<string>();
@@ -269,7 +270,13 @@ function attachToDesktopWindow(page: DesktopGamePage, deskWin: Window): () => vo
       nativePlayBtn.before(host);
       mountView("playButton", view, roots, host, appId);
     }
-    if (rendered("playButton", appId)) ledger.hide(nativePlayBtn);
+    if (rendered("playButton", appId)) {
+      ledger.hide(nativePlayBtn);
+      // desktop-dom-architecture.md says why Steam's wrapper shrinks and keeps its height.
+      ledger.style(nativePlayBtn.parentElement, "flex-shrink", "1");
+      ledger.style(nativePlayBtn.parentElement, "min-width", "0");
+      ledger.style(nativePlayBtn.parentElement, "height", PLAY_BAR_ROW_HEIGHT);
+    }
   }
 
   function refreshStickyPlayBar(

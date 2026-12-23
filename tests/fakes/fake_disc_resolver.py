@@ -58,4 +58,6 @@ class FakeDiscResolver:
     def resolve_for_install(
         self, install: RomInstall, selected_disc: str | None, *, reading: SourcesReading | None = None
     ) -> str:
+        if install.package_boot_file is not None:
+            return install.package_boot_file
         return self.resolve_disc_path(install, self.enumerate_discs(install, reading=reading), selected_disc)

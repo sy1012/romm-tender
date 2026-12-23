@@ -35,11 +35,12 @@ from domain.emulator_commands import (
     shipped_default,
 )
 from domain.emulator_pick import game_platform_pick, pick_for, platform_pick_value, source_kind
+from domain.emulator_sources import unlisted_system
 from domain.package_install import package_installed_verdict
 from domain.platform_names import PLATFORM_NAMES_KEY, platform_display_name
-from domain.rom_files import asked_path
+from domain.platform_system import PlatformKeys
 from domain.start_command import source_refusal, start_verdict
-from lib.errors import Refused
+from lib.errors import Refused, require_platform_folder
 
 if TYPE_CHECKING:
     import asyncio
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from domain.emulator_choice import ResolvedEmulator
+    from domain.emulator_sources import SourcesReading
     from domain.launchability import Launchability
     from domain.platform_system import PlatformSystem
     from domain.rom import Rom
@@ -143,11 +145,14 @@ class CoreService:
         indistinguishable), so the flag drives the "follow the system" reset
         item's checkmark. ``emulator_data_available`` is ``False`` where the
         answering emulator source gives no emulator list, so the menu can say so
-        instead of showing an empty list; ``emulator_data_reason`` says why and
+        instead of showing an empty list; ``emulator_data_reason`` says why,
+        ``emulator_data_system`` names the system a ``system_unknown`` reason is
+        about and whether a game's install record holds it
+        (:func:`domain.emulator_sources.unlisted_system`; ``None`` otherwise), and
         ``emulator_source`` names the answering source
         (:meth:`adapters.atlas_catalogue.AtlasCatalogueAdapter.get_emulator_options`);
-        where the platform has no switched-on system there, the reason is
-        ``no_platform_system`` or ``platform_system_off``. ``platform_system`` is
+        where the platform has no system to use there, the reason is that case's
+        (:meth:`domain.platform_system.PlatformSystem.unavailable_options`). ``platform_system`` is
         :meth:`domain.platform_system.PlatformSystem.payload` — the install
         record's system for an installed ROM, which no source was asked for.
         When ``rom_id`` is unknown the emulator list is empty and the active
@@ -172,6 +177,7 @@ class CoreService:
                 "emulators": [],
                 "emulator_data_available": True,
                 "emulator_data_reason": None,
+                "emulator_data_system": None,
                 "emulator_source": None,
                 "platform_system": None,
                 "active_core": None,
@@ -182,11 +188,13 @@ class CoreService:
                 "launch": None,
                 "vanished_pick": None,
             }
-        platform = self._platform_systems.rom_system(rom.platform_slug, install)
+        platform = self._platform_systems.rom_system(PlatformKeys.of(rom.platform_slug, rom.platform_fs_slug), install)
         options = self._emulator_options(platform, content_path=install.file_path if install is not None else None)
         resolved = self._active_core.resolve_rom(rom_id)
         choice = resolved.choice if resolved is not None else _NO_CHOICE
         option = choice.option
+        chosen = self._chosen_launch(rom, install, resolved)
+        launch = chosen[0] if chosen is not None else None
         stored = pick_for(
             game_platform_pick(
                 rom.platform_fs_slug,
@@ -200,6 +208,7 @@ class CoreService:
             "emulators": options_to_payload(options["options"]),
             "emulator_data_available": options["available"],
             "emulator_data_reason": options["reason"],
+            "emulator_data_system": unlisted_system(options, installed=platform.recorded is not None),
             "emulator_source": options["source"],
             "platform_system": platform.payload(),
             "active_core": option.emulator if option is not None else None,
@@ -207,46 +216,50 @@ class CoreService:
             "platform_core_label": stored.label if stored is not None else None,
             "has_game_override": rom.emulator_override is not None,
             "start": start_payload(
-                choice, resolved.options if resolved is not None else [], self._chosen_command(rom, install, resolved)
+                choice,
+                resolved.options if resolved is not None else [],
+                self._chosen_command(install, resolved, chosen),
             ),
-            "launch": self._chosen_launch(rom, install, resolved),
+            "launch": launch.payload(platform_name=self._platform_name(rom)) if launch is not None else None,
             "vanished_pick": vanished_payload(choice),
         }
 
     def _chosen_launch(
         self, rom: Rom, install: RomInstall | None, resolved: ResolvedEmulator | None
-    ) -> dict[str, Any] | None:
-        """Whether the installed game's file starts with the entry it starts with, or ``None`` where nothing is asked.
+    ) -> tuple[Launchability, SourcesReading] | None:
+        """Nothing is asked for a game that is not installed, has no system to ask, or has no entry chosen.
 
-        Nothing is asked for a game that is not installed, has no system to
-        ask, or has no entry chosen — no default and no pick (#2195 D7): its
-        start is refused for that reason already.
+        No entry chosen is no default and no pick (#2195 D7): its start is
+        refused for that reason already.
         """
         if install is None or resolved is None or resolved.choice.option is None:
             return None
-        path = _asked_path(install, rom, self._disc_resolver)
-        verdict = self._core_info.launchability(install.system, path, label=resolved.choice.option.label)
-        return _installed_verdict(install, verdict).payload(platform_name=self._platform_name(rom))
+        reading = self._core_info.sources_reading()
+        path = self._disc_resolver.resolve_for_install(install, rom.selected_disc)
+        label = resolved.choice.option.label
+        verdict = self._core_info.launchability(install.system, path, label=label, reading=reading)
+        return _installed_verdict(install, verdict), reading
 
     def _chosen_command(
-        self, rom: Rom, install: RomInstall | None, resolved: ResolvedEmulator | None
+        self,
+        install: RomInstall | None,
+        resolved: ResolvedEmulator | None,
+        chosen: tuple[Launchability, SourcesReading] | None,
     ) -> StartAnswer | None:
-        """The resolver's launch command for the installed game with the entry it starts with, or ``None``.
+        """Nothing is asked where no launch verdict was, nor for an entry the resolver states not installed.
 
-        Asked with the path the start asks with (:func:`_asked_path`), so the
-        page says what the start would do. Nothing is asked where the launch
-        verdict asks nothing (:meth:`_chosen_launch`), nor for an entry the
-        resolver states not installed, whose start is refused for that reason.
+        Such an entry's start is refused for that reason, so the page says what
+        the start would do.
         """
-        if install is None or resolved is None or resolved.choice.option is None:
+        if install is None or resolved is None or resolved.choice.option is None or chosen is None:
             return None
+        launch, reading = chosen
         refusal = source_refusal(resolved.source)
         if refusal is not None:
             return refusal
         if resolved.choice.option.not_installed:
             return None
-        path = _asked_path(install, rom, self._disc_resolver)
-        return self._start_commands.start_command(install.system, path, label=resolved.choice.option.label)
+        return self._start_commands.start_command(install.system, launch, reading=reading)
 
     async def get_emulator_launches(self, rom_id: int) -> list[dict[str, Any]]:
         """Whether each emulator entry of ``rom_id``'s system starts the game's installed file.
@@ -274,30 +287,31 @@ class CoreService:
         system = install.system
         reading = self._core_info.sources_reading()
         refusal = source_refusal(resolved.source)
+        launches = [
+            (
+                option,
+                _installed_verdict(
+                    install, self._core_info.launchability(system, path, label=option.label, reading=reading)
+                ),
+            )
+            for option in resolved.options
+        ]
         return [
             {
-                **_installed_verdict(
-                    install, self._core_info.launchability(system, path, label=option.label, reading=reading)
-                ).payload(platform_name=platform_name),
+                **launch.payload(platform_name=platform_name),
                 "start_verdict": None
                 if option.not_installed
                 else start_verdict(
                     refusal
                     if refusal is not None
-                    else self._start_commands.start_command(system, path, label=option.label, reading=reading)
+                    else self._start_commands.start_command(system, launch, reading=reading)
                 ),
             }
-            for option in resolved.options
+            for option, launch in launches
         ]
 
     def _launch_question(self, rom_id: int) -> tuple[RomInstall, str, ResolvedEmulator, str] | None:
-        """What ``rom_id``'s question is asked with, and the platform name its answers carry.
-
-        The install (whose system is asked), the path (:func:`domain.rom_files.asked_path`), the emulator resolution and
-        the platform's name.
-
-        ``None`` for a ROM that is not installed or has no system to ask.
-        """
+        """``None`` for a ROM that is not installed or has no system to ask."""
         rom, install = self._read_rom_and_install(rom_id)
         if rom is None or install is None:
             return None
@@ -306,7 +320,7 @@ class CoreService:
             return None
         return (
             install,
-            _asked_path(install, rom, self._disc_resolver),
+            self._disc_resolver.resolve_for_install(install, rom.selected_disc),
             resolved,
             self._platform_name(rom),
         )
@@ -348,11 +362,12 @@ class CoreService:
         return await self._loop.run_in_executor(None, self._system_core_info_io, platform_slug, platform_folder)
 
     def _system_core_info_io(self, platform_slug: str, platform_folder: str) -> dict[str, Any]:
-        platform = self._platform_systems.platform_system(platform_slug)
+        keys = PlatformKeys.of(platform_slug, platform_folder)
+        platform = self._platform_systems.platform_system(keys)
         options = self._emulator_options(platform)
         stored = pick_for(self._platform_core_reader.get_platform_core(platform_folder), source_kind(options))
         choice = choose_emulator(options["options"], game=None, platform=stored)
-        source_defaults = self._source_defaults(platform_slug, answered=(platform, options))
+        source_defaults = self._source_defaults(keys, answered=(platform, options))
         tender_default = next(
             ({"kind": entry["kind"], "label": entry["default"]} for entry in source_defaults if entry["offers"]),
             None,
@@ -372,6 +387,7 @@ class CoreService:
             "emulators": options_to_payload(options["options"]),
             "emulator_data_available": options["available"],
             "emulator_data_reason": options["reason"],
+            "emulator_data_system": unlisted_system(options, installed=platform.recorded is not None),
             "emulator_source": options["source"],
             "platform_system": platform.payload(),
             "active_core_label": active_label,
@@ -386,9 +402,9 @@ class CoreService:
         }
 
     def _source_defaults(
-        self, platform_slug: str, *, answered: tuple[PlatformSystem, dict[str, Any]]
+        self, keys: PlatformKeys, *, answered: tuple[PlatformSystem, dict[str, Any]]
     ) -> list[dict[str, Any]]:
-        """Every enabled source in the user's order, with its own default for *platform_slug*.
+        """Every enabled source in the user's order, with its own default for the platform *keys* names.
 
         ``offers`` says the source lists an entry for the platform's system that
         it ships as default; ``default`` is that entry's label, ``None`` where
@@ -406,7 +422,7 @@ class CoreService:
             if source.kind == source_kind(answered[1]):
                 answer = answered[1]
             else:
-                platform = self._platform_systems.platform_system(platform_slug, source=source.kind, reading=reading)
+                platform = self._platform_systems.platform_system(keys, source=source.kind, reading=reading)
                 answer = (
                     platform.unavailable_options()
                     if platform.taken is None
@@ -453,7 +469,8 @@ class CoreService:
         """
         value = None
         if core_label:
-            source = source_kind(self._emulator_options(self._platform_systems.platform_system(platform_slug)))
+            keys = PlatformKeys.of(platform_slug, platform_folder)
+            source = source_kind(self._emulator_options(self._platform_systems.platform_system(keys)))
             if source is None:
                 raise Refused("core_unavailable", f"No emulator source answers for {platform_slug}")
             value = platform_pick_value(core_label, source)
@@ -504,19 +521,19 @@ class CoreService:
             rom = uow.roms.get(rom_id)
             if rom is None:
                 raise Refused("not_found", f"ROM {rom_id} is not tracked")
-            platform_slug = rom.platform_slug
+            keys = PlatformKeys.of(rom.platform_slug, rom.platform_fs_slug)
             install = uow.rom_installs.get(rom_id)
         # Resolve the label between the two transactions: the platform's system
         # and the emulator-options read each ask the resolver on every call, and
         # a UoW holds SQLite's BEGIN IMMEDIATE write lock — file I/O inside one
         # stalls every other writer for its duration.
-        options = self._emulator_options(self._platform_systems.rom_system(platform_slug, install))
+        options = self._emulator_options(self._platform_systems.rom_system(keys, install))
         source = source_kind(options)
         option = option_for_label(options["options"], label)
         if option is None or option.not_installed or source is None:
             # Refuse BEFORE any write — never persist a label the system does not
             # list, or one whose emulator the resolver states not installed.
-            raise Refused("core_unavailable", f"Emulator '{label}' is not available for {platform_slug}")
+            raise Refused("core_unavailable", f"Emulator '{label}' is not available for {keys.slug}")
         with self._uow_factory() as uow:
             # The row is re-read because the label was resolved against a
             # snapshot: a background sync, a finishing download or the
@@ -525,9 +542,9 @@ class CoreService:
             rom = uow.roms.get(rom_id)
             if rom is None:
                 raise Refused("not_found", f"ROM {rom_id} is not tracked")
-            if rom.platform_slug != platform_slug:
-                # A re-sync rewrites platform_slug (it is a synced-identity
-                # column). The label was validated against the platform the
+            if PlatformKeys.of(rom.platform_slug, rom.platform_fs_slug) != keys:
+                # A re-sync rewrites platform_slug and the platform's folder
+                # (synced-identity columns). The label was validated against the platform the
                 # snapshot named, so pinning it now would persist a label that
                 # was never checked against the platform it will resolve under.
                 # The message says exactly that rather than calling the label
@@ -591,22 +608,11 @@ def _require_platform(platform_slug: object, platform_folder: object) -> None:
     """
     if not isinstance(platform_slug, str) or not platform_slug:
         raise Refused("invalid_value", f"{platform_slug!r} is not a RomM platform slug")
-    if not isinstance(platform_folder, str) or not platform_folder:
-        raise Refused("invalid_value", f"{platform_folder!r} is not a RomM platform folder")
-
-
-def _asked_path(install: RomInstall, rom: Rom, disc_resolver: DiscResolver) -> str:
-    """The path a question about the installed game's start is asked with (:func:`domain.rom_files.asked_path`)."""
-    return asked_path(
-        install.file_path,
-        install.rom_dir,
-        disc_resolver.resolve_for_install(install, rom.selected_disc),
-        package_boot_file=install.package_boot_file,
-    )
+    require_platform_folder(platform_folder)
 
 
 def _installed_verdict(install: RomInstall, verdict: Launchability) -> Launchability:
-    """*verdict* for *install*: a game installed from a package is not held to the system's accept-list."""
+    """*verdict* for *install*: a game installed from a package lies where no frontend looks for games."""
     return package_installed_verdict(verdict) if install.package_boot_file is not None else verdict
 
 

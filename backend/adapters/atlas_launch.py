@@ -49,7 +49,7 @@ from _vendor.atlas import (
     VARIANT_FLATPAK,
 )
 
-from adapters.atlas_catalogue import installation_word
+from adapters.atlas_catalogue import installation_word, resolution_trace, unresolved_reason
 from domain.start_command import (
     COMMAND_TOO_LONG,
     COMMAND_UNREAD,
@@ -74,6 +74,8 @@ if TYPE_CHECKING:
 
     from adapters.emulator_sources import EmulatorSourcesAdapter
     from domain.emulator_sources import SourcesReading
+    from domain.launchability import Launchability
+    from domain.platform_system import SystemArgument
 
 # Why the resolver gives no command, each in Tender's word; a refusal this map
 # does not hold reads as :data:`COMMAND_UNREAD`. An EmuDeck launcher script no
@@ -115,7 +117,16 @@ _ENV = "env"
 
 
 def _refusal(answer: Any) -> StartRefused:
-    """Why *answer* gives no command: the chosen entry's installation where it cannot start, else the refusal."""
+    """Why *answer* gives no command: the chosen entry's installation where it cannot start, else the refusal.
+
+    An answer that does not hold for the platform (:func:`~adapters.atlas_catalogue.answer_holds`)
+    names no entry and no refusal of its own: the refusal says which —
+    several of the source's systems answer differently and the resolver names
+    none, or the source does not list it.
+    """
+    unresolved = unresolved_reason(answer)
+    if unresolved is not None:
+        return StartRefused(unresolved)
     entry = answer.entry
     if entry is not None and entry.availability != AVAILABILITY_STARTABLE:
         word = installation_word(entry)
@@ -209,20 +220,15 @@ class AtlasLaunchAdapter:
 
     def start_command(
         self,
-        system: str,
-        content_path: str,
+        system: SystemArgument,
+        launch: Launchability,
         *,
-        label: str,
         writable: tuple[str, ...] = (),
         read_only: tuple[str, ...] = (),
         reading: SourcesReading | None = None,
     ) -> StartAnswer:
-        """How *content_path* starts as *system*'s content with the entry *label* names, or why it does not.
-
-        Asked of *system*'s answering source with the entry Tender starts the
-        game through. Where no source answers or the resolver could not be asked, the
-        command could not be read (:data:`~domain.start_command.COMMAND_UNREAD`).
-        """
+        """Answer :data:`~domain.start_command.COMMAND_UNREAD` where no source answers or asking the resolver fails."""
+        content_path, label = launch.start_path, launch.entry
         reading = reading if reading is not None else self._sources.read()
         installation = reading.answering_installation(system)
         if installation is None:
@@ -240,5 +246,6 @@ class AtlasLaunchAdapter:
         if answer is None:
             return StartRefused(COMMAND_UNREAD)
         codes = sorted({caveat.code for caveat in answer.caveats} - _CHANGES_NOTHING)
-        self._log_debug(f"[launch] {system}/{label}: command={answer.command is not None} caveats={codes}")
+        command = answer.command is not None
+        self._log_debug(f"[launch] {system}/{label}: command={command} {resolution_trace(answer)} caveats={codes}")
         return read_start(answer, writable=writable, read_only=read_only)

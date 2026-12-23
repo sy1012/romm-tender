@@ -18,7 +18,7 @@ from fakes.uow_open_probe import record_uow_open
 
 from domain.disc_selection import Disc
 from domain.rom import Rom
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 from lib.errors import Refused
 from services.disc import DiscService, DiscServiceConfig
 
@@ -57,6 +57,7 @@ def _seed_install(uow: FakeUnitOfWork, *, rom_id: int, rom_dir: str | None) -> N
             platform_slug="psx",
             system="psx",
             installed_at="2026-01-01T00:00:00+00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
     )
 
@@ -160,7 +161,7 @@ class TestGetDiscSelection:
 
     def test_live_pin_returned_verbatim(self, event_loop, service, uow):
         # A pin whose file is still enumerated is returned as-is (the badge shows
-        # exactly what a start is asked with).
+        # exactly the path a launch verdict is asked with).
         _seed_rom(uow, rom_id=1, selected_disc=_DISC2)
         _seed_install(uow, rom_id=1, rom_dir=_ROM_DIR)
         result = event_loop.run_until_complete(service.get_disc_selection(1))

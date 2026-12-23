@@ -168,6 +168,22 @@ class RommAcknowledgementNotTaken(RommApiError):
         )
 
 
+class RommPlatformListingUnreadable(RommApiError):
+    """RomM answered its platform listing, but not in a form Tender can read.
+
+    The answer is no list, an item of it is no object, or an entry has a folder
+    (``fs_slug``) but no usable ``id`` (#2761 D4); on the firmware read, also an
+    entry whose firmware is no list. RomM answered, so it is no sign
+    that RomM cannot be reached (#2761 D8). Non-retryable: the same answer comes
+    back. Raised with the *detail* alone; the message names the listing.
+    """
+
+    def __init__(self, detail: str):
+        super().__init__(
+            f"RomM's platform list could not be read (/api/platforms): {detail}", url="/api/platforms", method="GET"
+        )
+
+
 class RommConnectionError(RommApiError):
     """Network-level failures: connection refused, DNS failure, reset, etc."""
 
@@ -341,6 +357,8 @@ def classify_error(exc):
         return ErrorCode.UNSUPPORTED.value, f"This feature requires RomM {exc.min_version} or newer"
     if isinstance(exc, TokenHostMismatchError | TokenUnsendableError):
         return "config_error", _unsent_token_message(exc)
+    if isinstance(exc, RommPlatformListingUnreadable):
+        return "platform_listing_unreadable", str(exc)
     if isinstance(exc, RommSyncDisabledError):
         return (
             "device_sync_disabled",
@@ -452,6 +470,17 @@ class DeviceSyncDisabled(NamedRefused):
     """
 
     reason = "device_sync_disabled"
+
+
+def require_platform_folder(platform_folder: object) -> None:
+    """Refuse ``invalid_value`` for a platform folder that is not a name: not a string, or blank.
+
+    What Tender keeps per platform is keyed by the folder RomM keeps the
+    platform in (its ``fs_slug``); a folder is a name, so a number, RomM's
+    platform id among them, is refused rather than kept as one.
+    """
+    if not isinstance(platform_folder, str) or not platform_folder.strip():
+        raise Refused("invalid_value", f"{platform_folder!r} is not a RomM platform folder")
 
 
 class OperationAbortedError(Exception):

@@ -15,7 +15,7 @@ import dataclasses
 import os
 from dataclasses import dataclass
 
-from domain.launchability import NOT_A_LAUNCH_FILE, STARTS, Launchability
+from domain.launchability import FRONTEND_WOULD_NOT_LIST, Launchability
 
 # Why no install is run for a download whose content is a package, in Tender's
 # words: the resolver gives a command Tender cannot run, or places no game it
@@ -127,13 +127,21 @@ def drive_game_folder(title_folder: str) -> str | None:
 
 
 def package_installed_verdict(verdict: Launchability) -> Launchability:
-    """*verdict* for a game installed from a package, whose start does not rest on the system's accept-list.
+    """*verdict* for a game installed from a package, without the statement that the frontend would not list it.
 
-    The accept-list is what ES-DE scans a ROM folder with, and an installed
-    title is no ROM it scans: an entry refused only by the list starts it as
-    far as Tender asks, and whether a command stands is the launch command's
-    answer. Every other verdict stands as it is.
+    That statement compares the file's name with what ES-DE scans a ROM folder
+    for, and an installed title is no ROM it scans. Everything else stands as
+    it is.
     """
-    if verdict.state != NOT_A_LAUNCH_FILE:
+    statements = tuple(entry for entry in verdict.statements if entry.reason != FRONTEND_WOULD_NOT_LIST)
+    if len(statements) == len(verdict.statements):
         return verdict
-    return dataclasses.replace(verdict, state=STARTS, starts_from=())
+    if verdict.reason != FRONTEND_WOULD_NOT_LIST:
+        return dataclasses.replace(verdict, statements=statements)
+    first = statements[0] if statements else None
+    return dataclasses.replace(
+        verdict,
+        statements=statements,
+        reason=first.reason if first is not None else None,
+        reason_file=first.file if first is not None else None,
+    )

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from domain.extra_content import NOT_OFFERED, ExtraContentFolders
+
+if TYPE_CHECKING:
+    from domain.platform_system import SystemArgument
 
 
 class FakeExtraContentReader:
@@ -15,10 +18,10 @@ class FakeExtraContentReader:
 
     def __init__(self, answer: ExtraContentFolders = NOT_OFFERED) -> None:
         self.answer = answer
-        self.asked: list[tuple[str, str | None, str | None]] = []
+        self.asked: list[tuple[SystemArgument, str | None, str | None]] = []
 
     def extra_content_folders(
-        self, system: str, *, label: str | None, content_path: str | None, reading: Any = None
+        self, system: SystemArgument, *, label: str | None, content_path: str | None, reading: Any = None
     ) -> ExtraContentFolders:
         self.asked.append((system, label, content_path))
         return self.answer

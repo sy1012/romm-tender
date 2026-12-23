@@ -29,7 +29,7 @@ from domain.package_install import (
     PackageInstallRefused,
 )
 from domain.rom import Rom
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 from services.downloads import DownloadPackageInstall, DownloadPackageInstallConfig, DownloadQueue, DownloadQueueConfig
 from services.downloads.package_install import PackageInstalled, PackageNotInstalled
 
@@ -66,6 +66,7 @@ class _World:
                 platform_slug="ps3",
                 system="ps3",
                 installed_at="2026-11-18T00:00:00",
+                origin=InstallOrigin.DOWNLOADED,
             )
         )
         self.reader = FakePackageInstallReader(PackageInstallPlan(argv=_ARGV, title=self.title, installer="RPCS3"))

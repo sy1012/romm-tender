@@ -5,13 +5,16 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from adapters.repositories._base import BaseRepository
-from domain.rom_install import InstalledExtraContent, RomInstall
+from domain.rom_install import InstalledExtraContent, InstallOrigin, RomInstall
 
 if TYPE_CHECKING:
     import sqlite3
     from collections.abc import Iterator
 
-_COLUMNS = "rom_id, file_path, rom_dir, platform_slug, system, installed_at, fetched_size_bytes, package_boot_file"
+_COLUMNS = (
+    "rom_id, file_path, rom_dir, platform_slug, system, installed_at, fetched_size_bytes, "
+    "package_boot_file, origin, folder"
+)
 
 
 def _row_to_install(row: sqlite3.Row, extra_content: tuple[InstalledExtraContent, ...]) -> RomInstall:
@@ -25,15 +28,13 @@ def _row_to_install(row: sqlite3.Row, extra_content: tuple[InstalledExtraContent
         fetched_size_bytes=row["fetched_size_bytes"],
         extra_content=extra_content,
         package_boot_file=row["package_boot_file"],
+        origin=InstallOrigin(row["origin"]),
+        folder=row["folder"],
     )
 
 
 class SqliteRomInstallRepository(BaseRepository):
-    """Install records — present only while a ROM is downloaded; ``rom_dir`` is NULL for single-file ROMs.
-
-    An install's extra content lives in ``rom_install_extra_content`` and is
-    written and dropped with its ``rom_installs`` row, never apart from it.
-    """
+    """An install's extra content is written and dropped with its ``rom_installs`` row, never apart from it."""
 
     def get(self, rom_id: int) -> RomInstall | None:
         row = self._conn.execute(
@@ -44,7 +45,7 @@ class SqliteRomInstallRepository(BaseRepository):
 
     def save(self, install: RomInstall) -> None:
         self._conn.execute(
-            f"INSERT OR REPLACE INTO rom_installs ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            f"INSERT OR REPLACE INTO rom_installs ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 install.rom_id,
                 install.file_path,
@@ -54,6 +55,8 @@ class SqliteRomInstallRepository(BaseRepository):
                 install.installed_at,
                 install.fetched_size_bytes,
                 install.package_boot_file,
+                install.origin.value,
+                install.folder,
             ),
         )
         self._conn.execute("DELETE FROM rom_install_extra_content WHERE rom_id = ?", (install.rom_id,))
@@ -78,4 +81,10 @@ class SqliteRomInstallRepository(BaseRepository):
                 "SELECT file_id, rel_path, size_bytes FROM rom_install_extra_content WHERE rom_id = ? ORDER BY file_id",
                 (rom_id,),
             )
+        )
+
+    def get_folders(self) -> frozenset[str]:
+        return frozenset(
+            row["folder"]
+            for row in self._conn.execute("SELECT DISTINCT folder FROM rom_installs WHERE folder IS NOT NULL")
         )

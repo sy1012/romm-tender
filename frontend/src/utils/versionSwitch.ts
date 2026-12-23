@@ -137,10 +137,19 @@ export const isSelectable = (v: VersionInfo): boolean =>
 
 type SyncRomSavesResponse = Awaited<ReturnType<typeof syncRomSaves>>;
 
+/**
+ * The refusals of the sync before a switch toasted with their own message, which says why; "try again" would not
+ * help.
+ */
+const SYNC_REFUSALS_SAID_AS_THEY_ARE: ReadonlySet<SyncRomSavesResponse["reason"]> = new Set([
+  "game_running",
+  "gone_from_romm",
+]);
+
 /** What to toast when syncing saves failed or surfaced conflicts. */
 const syncFailureMessage = (sync: SyncRomSavesResponse): string | null => {
   if (!sync.success) {
-    return sync.reason === "game_running" ? sync.message : "Couldn't sync saves — try again";
+    return SYNC_REFUSALS_SAID_AS_THEY_ARE.has(sync.reason) ? sync.message : "Couldn't sync saves — try again";
   }
   if (sync.conflicts && sync.conflicts.length > 0) {
     return "Resolve save conflicts first";
@@ -180,8 +189,8 @@ export async function executeVersionSwitch(options: VersionSwitchOptions): Promi
     if (!broadcast && isPruneLeaseAdmissionCurrent(admission)) onUnbroadcastSwitch?.();
   };
 
-  // Keep the toast body short (Steam truncates it to one line) and put the
-  // backend detail in the subtext so the reason is readable (#1359).
+  // Keep the toast body short (the desktop popup gives it one line beside a
+  // subtext) and put the backend detail in the subtext so the reason is readable.
   const handleSwitchFailure = (result: SwitchVersionFailure | SwitchVersionUnsyncedSaves): void => {
     if (result.reason === "server_unreachable") reportServerReachable(false);
     if (!isPruneLeaseAdmissionCurrent(admission)) return;

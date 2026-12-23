@@ -12,11 +12,13 @@ from domain.emulator_sources import (
     no_answering_source_reason,
     switched_off_starting_source,
 )
+from domain.platform_system import system_key
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Hashable
 
     from domain.emulator_sources import SourceReport
+    from domain.platform_system import SystemArgument
     from domain.tender_folder import SourceRomFolders
 
 _T = TypeVar("_T")
@@ -43,13 +45,13 @@ class FakeSourcesReading:
         self.detection_failed = False
         self._answers: dict[Hashable, Any] = {}
 
-    def _listing(self, system: str) -> Callable[[str], SystemListing]:
-        return lambda kind: self._listings.get((kind, system), SystemListing.NOT_LISTED)
+    def _listing(self, system: SystemArgument) -> Callable[[str], SystemListing]:
+        return lambda kind: self._listings.get((kind, system_key(system) or ""), SystemListing.NOT_LISTED)
 
-    def answering_for(self, system: str) -> ArrangedSource | None:
+    def answering_for(self, system: SystemArgument) -> ArrangedSource | None:
         return answering_source_for(self.sources, self._listing(system))
 
-    def switched_off_starting_for(self, system: str | None) -> str | None:
+    def switched_off_starting_for(self, system: SystemArgument | None) -> str | None:
         if system is None:
             return switched_off_starting_source(self.sources)
         return switched_off_starting_source(self.sources, self._listing(system))
@@ -57,7 +59,7 @@ class FakeSourcesReading:
     def no_answer_reason(self) -> str:
         return no_answering_source_reason(self.sources)
 
-    def answering_installation(self, system: str | None = None) -> Any:
+    def answering_installation(self, system: SystemArgument | None = None) -> Any:
         answering = self.answering if system is None else self.answering_for(system)
         return self._installations.get(answering.kind) if answering is not None else None
 

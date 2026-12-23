@@ -13,8 +13,22 @@
  * Library, "BIOS files").
  */
 
-import type { BiosFileStatus, BiosKeptLink, StoreOnly } from "../types";
-import { sourceName } from "./emulatorSourceWording";
+import type {
+  AnsweringSource,
+  BiosFileStatus,
+  BiosStatus,
+  BiosKeptLink,
+  PlatformSystemAnswer,
+  PlaceRefusal,
+  PlatformSystemReason,
+  StoreOnly,
+} from "../types";
+import {
+  emulatorDataReasonSentence,
+  isPlatformSystemReason,
+  PLATFORM_SYSTEM_FACTS,
+  sourceName,
+} from "./emulatorSourceWording";
 
 /** The fields the lines are read off — both surfaces' row shapes carry them. */
 export type PlaceRow = Pick<
@@ -67,12 +81,18 @@ export function biosPlaceLines(row: PlaceRow, emulator: string | null, attempt: 
     const source = sourceName(refusal.source);
     lines.push(`${source}'s settings could not be read, so Tender places nothing in ${refusal.folder}.`);
   }
+  if (refusal?.reason === "folder_not_current") {
+    lines.push(
+      `Tender's copy is recorded under ${refusal.folder}, which the settings do not name as Tender's folder, ` +
+        "so Tender links nothing here.",
+    );
+  }
   if (refusal?.reason === "not_installed") {
     // The only line about the place: Tender places nothing there for an emulator that is not installed, so what lies
     // there — a file, or another platform's link — is not worded.
     lines.push(`${emulator ?? "The emulator"} is not installed here, so Tender links nothing for it.`);
   } else {
-    lines.push(...linkLines(row));
+    lines.push(...linkLines(row, refusal));
   }
   if (attempt.linkFailure) lines.push(`Could not place a link at ${row.local_path}: ${attempt.linkFailure}`);
   if (attempt.damaged) lines.push(DOWNLOAD_DAMAGED);
@@ -80,10 +100,11 @@ export function biosPlaceLines(row: PlaceRow, emulator: string | null, attempt: 
   return lines;
 }
 
-function linkLines(row: PlaceRow): string[] {
+function linkLines(row: PlaceRow, refusal: PlaceRefusal | null): string[] {
   switch (row.link) {
     case "not_linked":
-      return ["In Tender's firmware store, not linked here yet"];
+      // "yet" would be false: a held-back copy is never linked here.
+      return refusal?.reason === "folder_not_current" ? [] : ["In Tender's firmware store, not linked here yet"];
     case "linked_elsewhere":
       return [`Linked to Tender's copy for ${row.linked_for_name ?? ""}`];
     case "occupied":
@@ -115,19 +136,73 @@ export function libraryRowLines(row: PlaceRow, identification: Identification | 
   return lines;
 }
 
-/** The one sentence above the table where a download lands in the store and is linked nowhere. */
+/** What the store-only line names beside its reason: the source that answered and the platform's system there. */
+export interface StoreOnlyAnswer {
+  source: AnsweringSource | null;
+  platformSystem: PlatformSystemAnswer | null;
+}
+
+const KEPT = "Downloads are kept in Tender's firmware store and linked";
+
+// The answer a caller that knows neither the source nor the platform system hands over.
+const NO_ANSWER: StoreOnlyAnswer = { source: null, platformSystem: null };
+
+/**
+ * What a game's store-only line is worded from: the BIOS answer's own platform system and answering source, the core
+ * read's standing in for each one the BIOS answer does not carry.
+ */
+export function storeOnlyAnswerOf(
+  bios: Pick<BiosStatus, "emulator_source" | "platform_system">,
+  core: StoreOnlyAnswer,
+): StoreOnlyAnswer {
+  return {
+    source: bios.emulator_source ?? core.source,
+    platformSystem: bios.platform_system ?? core.platformSystem,
+  };
+}
+
+// When each reason's files are linked, after the fact it states (PLATFORM_SYSTEM_FACTS): a `Record` so that a reason
+// added to {@link PlatformSystemReason} must be worded here.
+const LINKED_ONCE: Record<PlatformSystemReason, string> = {
+  no_platform_system: "once it has one",
+  platform_unmatched: "once it can",
+  platform_pairs_contradict: "once they agree",
+  platform_system_not_here: "once it is",
+  platform_system_off: "once it is switched on",
+  platform_systems_several: "into none of them",
+};
+
+/**
+ * The one sentence above the table where a download lands in the store and is linked nowhere, or `null` where it
+ * may be linked: the emulator the resolver does not cover, no emulator source, every source switched off (the files
+ * linked once a source is switched on), the platform's own reason where the source that answered has no one system
+ * for it, or — where the source that would answer was not asked — that reason's own sentence, then that the files
+ * are linked once the platform's system is known.
+ */
 export function storeOnlySentence(
   storeOnly: StoreOnly | null | undefined,
   emulator: string | null,
   platform: string,
+  answer: StoreOnlyAnswer = NO_ANSWER,
 ): string | null {
   if (storeOnly === "unsupported") {
-    return `${emulator ?? "This emulator"} is not supported yet. Downloads are kept in Tender's firmware store and linked once it is.`;
+    return `${emulator ?? "This emulator"} is not supported yet. ${KEPT} once it is.`;
   }
   if (storeOnly === "no_source") {
-    return `No emulator source is set up for ${platform}. Downloads are kept in Tender's firmware store and linked once one is.`;
+    return `No emulator source is set up for ${platform}. ${KEPT} once one is.`;
   }
-  return null;
+  if (storeOnly === null || storeOnly === undefined) return null;
+  if (isPlatformSystemReason(storeOnly)) {
+    const fact = answer.platformSystem === null ? null : PLATFORM_SYSTEM_FACTS[storeOnly](answer.platformSystem);
+    return fact === null ? null : `${fact}. ${KEPT} ${LINKED_ONCE[storeOnly]}.`;
+  }
+  if (storeOnly === "switched_off") {
+    return `${emulatorDataReasonSentence(storeOnly, null)} ${KEPT} once a source is switched on.`;
+  }
+  // The backend names no source only for no_source and switched_off above; any other reason needs it.
+  if (answer.source === null) return null;
+  const why = emulatorDataReasonSentence(storeOnly, answer.source, answer.platformSystem);
+  return `${why} ${KEPT} once the platform's system is known.`;
 }
 
 /**

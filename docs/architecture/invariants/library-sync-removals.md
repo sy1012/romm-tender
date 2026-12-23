@@ -62,11 +62,12 @@ other areas: [the register's index](index.md).
   Beside it, a group holding more than one bound shortcut converges (#2645): on a platform unit the run fetched in full,
   every bound row of such a group but the one `domain/sync_diff.py::converge_bound_groups` keeps is removed on a run
   that was not stopped — never sorted as stale, never over an appId the run bound, and never while Steam lists one of
-  the group's shortcuts as running, read at the platform unit and again before the removal — with the preview counting
-  the same removals unless a game starts or quits between the preview and the removal (#2645 D5, D6), and no platform
-  whose rows still hold such a group is skipped; on a platform the sync leaves off, the run's collection deliveries
-  converge a group they bring in the same way (#2661), once for the run, over the bound rows they deliver and the bound
-  rows of the same stored key a delivered member lists in `sibling_roms`
+  the group's shortcuts as running or no reading of Steam's running apps can be taken (#2776 D5), read at the platform
+  unit and again before the removal — with the preview counting the same removals unless a game starts or quits, or
+  Steam's running apps become readable or unreadable, between the preview and the removal (#2645 D5, D6), and no
+  platform whose rows still hold such a group is skipped; on a platform the sync leaves off, the run's collection
+  deliveries converge a group they bring in the same way (#2661), once for the run, over the bound rows they deliver and
+  the bound rows of the same stored key a delivered member lists in `sibling_roms`
   (`domain/sync_diff.py::brought_in_by_delivery`), a row no collection delivered ranked by its stored version fields and
   the sibling list's default, while the convergence leaves a bound row no delivered member lists to the stale sort, and
   no collection holding a member of such a group is skipped; a bound version RomM joined to the game after Tender last
@@ -119,16 +120,15 @@ other areas: [the register's index](index.md).
   every later run. A row with no recorded route falls back to the collection records, read before the run's first unit
   rewrites any of them (`LocalLibraryReader.do_read_collection_listed_rom_ids`). A platform RomM no longer lists is read
   off the run's own platform listing (`LibrarySyncStateBox.run_listed_platform_folders`), never off the kept ids under
-  `platform_ids`, which a game page's read can widen during the run; which platforms are on in Tender is keyed by a RomM
-  id such a platform no longer has, so the route stands in for it. Only a 404 is evidence of absence, so every other
-  answer keeps the shortcut. The apply's finalize writes what it established onto the row
-  (`StaleSort.gone_from_romm_marks`, written by `RunFinalizer.finalize_per_unit_run`), which is the only evidence the
-  removed-game cleanup has for a version reached through a collection or kept on a platform RomM no longer lists, since
-  no platform stamp names either; `tests/domain/test_sync_diff.py::TestGoneFromRommMarks` pins which answer writes what,
-  and `tests/contract/test_gone_from_romm_mark.py` that the apply marks, a later delivery clears, and a preview writes
-  nothing. A bound row a collection's skip rebuilt is counted as synced, so the sort never sees it; where its platform
-  was read whole without returning it, `domain/sync_diff.py::rebuilt_rows_filed_as_kept` files it as a kept row, which
-  is where the sort would put it had the collection been fetched instead;
+  `platform_ids`, which a game page's read can widen during the run; whether such a platform was on is read off the
+  route. Only a 404 is evidence of absence, so every other answer keeps the shortcut. The apply's finalize writes what
+  it established onto the row (`StaleSort.gone_from_romm_marks`, written by `RunFinalizer.finalize_per_unit_run`), which
+  is the only evidence the removed-game cleanup has for a version reached through a collection or kept on a platform
+  RomM no longer lists, since no platform stamp names either; `tests/domain/test_sync_diff.py::TestGoneFromRommMarks`
+  pins which answer writes what, and `tests/contract/test_gone_from_romm_mark.py` that the apply marks, a later delivery
+  clears, and a preview writes nothing. A bound row a collection's skip rebuilt is counted as synced, so the sort never
+  sees it; where its platform was read whole without returning it, `domain/sync_diff.py::rebuilt_rows_filed_as_kept`
+  files it as a kept row, which is where the sort would put it had the collection been fetched instead;
   `tests/domain/test_sync_diff.py::TestRebuiltRowsFiledAsKept` pins the rule and
   `tests/services/library/test_sync_orchestrator.py::TestAHiddenVersionKeepsItsPlatformCollectionWhetherItsCollectionIsSkippedOrFetched`
   the preview and the apply agreeing, skipped or fetched, a platform the run did not read, and a stopped run, and

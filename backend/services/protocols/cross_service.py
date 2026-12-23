@@ -22,23 +22,26 @@ if TYPE_CHECKING:
     from domain.emulator_commands import EmulatorOption, LaunchingEmulator
     from domain.emulator_sources import SourcesReading
     from domain.extra_content import ExtraContentFile
-    from domain.rom_install import RomInstall
-    from domain.save_answer import SaveAnswer
+    from domain.platform_system import PlatformKeys
+    from domain.refusal import DomainRefused
+    from domain.rom_install import InstallOrigin, RemovalBounds, RomInstall
     from domain.update_release import LatestRelease
+    from lib.errors import Refused
     from lib.partial_failure import PartialFailure
     from models.prune import InstalledContentRemoval, PruneSaveBackup, SourceClaim
     from models.shortcut_artwork import SlotAnswer, WrittenIcon
     from models.state import ShortcutRegistryEntry
-    from models.sync import ClientSaveState
 
 
 class ListingRefiler(Protocol):
     """Moves Tender's older per-platform entries to the platforms a read of RomM's listing names.
 
     Every reader that keeps or uses RomM's platform listing hands what it read
-    here, so the download records and the per-platform picks follow the user's
-    current RomM (#2452 D6, D7). ``do_refile`` is blocking and never raises: a
-    failed move is reported by the refiling itself and costs the reader nothing.
+    here, so the download records, the per-platform picks and the per-platform
+    sync toggles follow the user's current RomM (#2452 D6, D7, D8). ``do_refile``
+    is blocking and never raises: a failed move is reported by the refiling
+    itself, and the reader goes on with the entries where they were — except
+    toggles whose move was saved in vain, which stay moved (D23).
     """
 
     def do_refile(self, platforms: Sequence[Mapping[str, Any]]) -> None: ...
@@ -93,6 +96,28 @@ class PlatformPicksWriter(Protocol):
     def replace(self, build: Callable[[Mapping[str, Any]], dict[str, Any] | None]) -> bool: ...
 
 
+class PlatformSwitchesWriter(Protocol):
+    """The one writer of the per-platform sync toggles, consumed by the library fetcher and the refiling.
+
+    Both methods run *build* under the lock every change of the toggles is made
+    under and save the map it answers; where the save raises, the exception
+    propagates. Blocking.
+    """
+
+    def replace(self, build: Callable[[Mapping[str, Any]], dict[str, Any]]) -> None:
+        """Put *build*'s map of the current toggles in their place; a failed save puts the old map back."""
+        ...
+
+    def carry_over(self, build: Callable[[Mapping[str, Any], Mapping[str, Any]], dict[str, Any] | None]) -> bool:
+        """Put the toggles *build* moves from those kept by RomM id, and the current ones, in place of both.
+
+        *build* answers ``None`` to change nothing yet. Answers whether a map was
+        built; ``False`` too where nothing is kept by id. A failed save keeps the
+        moved map.
+        """
+        ...
+
+
 class RomInstallRecorder(Protocol):
     """The one writer of a ``rom_installs`` row.
 
@@ -113,6 +138,7 @@ class RomInstallRecorder(Protocol):
         file_path: str,
         rom_dir: str | None,
         system: str,
+        origin: InstallOrigin,
         cleanup: Callable[[], None],
     ) -> tuple[str | None, str | None]:
         """Persist the install, returning ``(file_path, None)`` or ``(None, error)``.
@@ -153,8 +179,7 @@ class SiblingSupersedeProvider(Protocol):
 
     The supersede lives on DownloadService, which is constructed *after*
     RomAdoptionService (it consumes the adoption service's occupancy gate), so
-    the composition root binds this after both exist — the same two-phase shape
-    ``RomRemoverProvider`` uses for the download↔removal cycle.
+    the composition root binds this after both exist.
     """
 
     def __call__(self) -> SiblingSupersedeFn: ...
@@ -257,7 +282,7 @@ class AdoptionCandidateProbeFn(Protocol):
     game already owns — so the caller resolves it outside any open Unit of Work.
     """
 
-    def __call__(self, platform_slug: str, fs_name: str) -> bool: ...
+    def __call__(self, keys: PlatformKeys, fs_name: str) -> bool: ...
 
 
 class RetryStrategy(Protocol):
@@ -293,37 +318,35 @@ class BiosChecker(Protocol):
 
     ``launching_emulator`` is pre-resolved rather than a ROM filename: the
     per-game emulator is resolved upstream (GameDetailService runs
-    ``ActiveCoreReader.active_emulator_for_rom`` where it already holds the
-    ``rom_id``) so the BIOS filter never re-derives it. It is the whole PICK
+    ``ActiveCoreReader.resolve_rom`` where it already holds the ``rom_id``) so
+    the BIOS filter never re-derives it. It is the whole PICK
     rather than one field of it: the answer states both the emulator it was
     filtered by and the name it prints, so the two travel as one value and no
     caller can pair one emulator's identity with another's name
     (``domain.emulator_commands.LaunchingEmulator``). Its identity names a
-    standalone emulator as readily as a libretro core. ``None`` means "use the
-    platform's own pick" — the ``check_platform_bios`` endpoint passes it (by
-    leaving it out), and so does the per-game path when nothing could be
-    resolved for the ROM.
+    standalone emulator as readily as a libretro core. ``None``, passed when
+    nothing could be resolved for the ROM, means "use the platform's own pick".
 
     ``rom_regions`` are the game's own regions as RomM names them, so a one-of
     group is judged for the regions this game is sold in rather than for every
-    region the group serves. Empty for a caller with no game in hand.
+    region the group serves.
 
     ``install`` is the game's install record, whose system an installed game
     is asked about; ``None`` asks the platform's system in the answering
     source.
 
-    ``platform_folder`` is the folder RomM keeps the game's platform in, whose
-    firmware store the answer reads; ``platform_slug`` is the slug by which the
-    system and the emulator pick are found.
+    ``platform_folder`` is the folder RomM keeps the game's platform in, by
+    which the emulator pick is found and whose firmware store the answer reads;
+    ``platform_slug`` is the slug by which the system is found.
     """
 
     async def check_platform_bios(
         self,
         platform_slug: str,
         platform_folder: str,
-        launching_emulator: LaunchingEmulator | None = None,
-        rom_regions: tuple[str, ...] = (),
-        install: RomInstall | None = None,
+        launching_emulator: LaunchingEmulator | None,
+        rom_regions: tuple[str, ...],
+        install: RomInstall | None,
     ) -> dict[str, Any]: ...
 
 
@@ -360,8 +383,8 @@ class DiscResolver(Protocol):
 
     The composition root satisfies this with ``DiscLaunchResolver``. The start
     check, the questions a game's page asks about its start and the disc-picker
-    use cases ask "which file does this installed ROM launch with, given its
-    persisted disc pick?" and operate entirely in path space.
+    use cases ask "which path is this installed ROM's launch verdict asked
+    with, given its persisted disc pick?" and operate entirely in path space.
     :meth:`enumerate_discs` lists the launchable discs in disc order (empty for a
     single-file ROM); :meth:`resolve_disc_path` resolves the pin over that list;
     :meth:`resolve_for_install` is the convenience that does both. A
@@ -436,19 +459,6 @@ class InstalledRomFilesRemoverFn(Protocol):
     def __call__(self, rom_id: int, claims: dict[str, SourceClaim] | None = None) -> InstalledContentRemoval: ...
 
 
-class RomRemoverProvider(Protocol):
-    """Deferred access to the installed-ROM remover consumed by DownloadService.
-
-    DownloadService and RomRemovalService form a construction cycle
-    (RomRemovalService needs DownloadService's queue-cleanup seam), so the
-    composition root binds the remover after both exist and hands DownloadService
-    this getter (a ``LateBinding``). Each call returns the live
-    :class:`InstalledRomRemoverFn`; DownloadService awaits it per removal.
-    """
-
-    def __call__(self) -> InstalledRomRemoverFn: ...
-
-
 class SaveDirectoriesRecorderFn(Protocol):
     """Recording the installed ROMs' answered save directories afresh, consumed by MigrationService.
 
@@ -476,9 +486,11 @@ class SaveDirectoriesRecorderProvider(Protocol):
 
 
 class ActiveDownloadRomIdsFn(Protocol):
-    """Active-download rom-id snapshot consumed by VersionSwitchService (#1298 F1).
+    """Active-download rom-id snapshot consumed by VersionSwitchService (#1298 F1) and RomRemovalService.
 
-    The composition root satisfies this with ``DownloadService.active_download_rom_ids``.
+    The composition root satisfies this with ``DownloadService.active_download_rom_ids``,
+    and for the removal, built before that service, with the downloads' shared
+    state, which refuses removing a downloading game's extra content.
     A version switch is refused while any member of the target's sibling group has
     an active download — the user is asked to cancel it first. Returns a snapshot
     of the rom ids with an in-flight or queued transfer; a *paused* download is not
@@ -497,10 +509,12 @@ class RunningRomIdsFn(Protocol):
     Each call is one fresh reading of ``SteamInterfaceReader.running_apps``,
     matched to ROMs by ``roms.shortcut_app_id``; what counts as running is
     ``docs/architecture/save-file-sync-architecture.md``'s, "Is the game
-    running". Where no reading could be taken, the answer is empty. Never raises.
+    running". Where no reading could be taken, the answer is ``None``, never
+    an empty set, which is a reading that lists none of Tender's games; what
+    each reader does then is that page's too. Never raises.
     """
 
-    async def __call__(self) -> frozenset[int]: ...
+    async def __call__(self) -> frozenset[int] | None: ...
 
 
 class PruneSaveCoordinator(Protocol):
@@ -762,28 +776,6 @@ class UpdateInProgressFn(Protocol):
     def __call__(self) -> bool: ...
 
 
-class SaveInventoryBuilderFn(Protocol):
-    """Scoped negotiate-inventory build consumed by SyncEngine.
-
-    The composition root satisfies this with ``SaveService.build_save_inventory``.
-    SyncEngine calls it to gather this device's local-save inventory for the
-    negotiate POST: ``rom_id=None`` builds the whole-device inventory (the bulk
-    ``sync_all_saves`` pre-negotiate), a concrete ``rom_id`` scopes it to that
-    one ROM (the single-ROM negotiate trigger). Only confirmed, non-legacy-slot
-    ROMs with local save files contribute entries — the wizard gate stays
-    upstream of negotiate (ADR-0016).
-
-    ``save_answer`` hands the scoped form a save reading the caller already took
-    in this operation, so a single-ROM sync reads the machine once rather than
-    once per layer. It is ignored for the whole-device form, which runs before
-    any per-ROM answer exists.
-    """
-
-    def __call__(
-        self, rom_id: int | None = None, *, save_answer: SaveAnswer | None = None
-    ) -> list[ClientSaveState]: ...
-
-
 class DeviceIdProvider(Protocol):
     """Server device-id read consumed by PlaytimeService.
 
@@ -960,6 +952,69 @@ class TenderFolderRecordReader(Protocol):
     def recorded_folders(self) -> frozenset[str]: ...
 
     def forget_records_under(self, folder: str) -> None: ...
+
+
+class ForgetDownloadsUnderFn(Protocol):
+    """Forgets every download recorded under one Tender folder, as forgetting a download does; deletes no file.
+
+    Takes no removal claim. Called from a worker thread: the download-queue
+    entries are dropped on the event loop, which owns the queue.
+    """
+
+    def __call__(self, folder: str) -> None: ...
+
+
+class ForgetDownloadsUnderProvider(Protocol):
+    """Deferred read of :class:`ForgetDownloadsUnderFn`.
+
+    It lives on RomRemovalService, which is built after Tender's folder: its
+    install bounds ask Tender's folder, whose stores include the install
+    records this is handed to — so the composition root binds it after both
+    exist.
+    """
+
+    def __call__(self) -> ForgetDownloadsUnderFn: ...
+
+
+class TenderFolderRecordsRefusalFn(Protocol):
+    """Why a change to what is recorded under one Tender folder waits — a ``folder_unreachable`` refusal — or ``None``.
+
+    Looks at the folder, so it is called from a worker thread.
+    """
+
+    def __call__(self, folder: str) -> Refused | None: ...
+
+
+class TenderFolderNotCurrentRefusalFn(Protocol):
+    """Why a change to what is recorded under one Tender folder waits because the settings name another, or ``None``.
+
+    Resolves both folders' paths, so it is called from a worker thread.
+    """
+
+    def __call__(self, folder: str) -> Refused | None: ...
+
+
+class TenderFolderNotCurrentRefusalProvider(Protocol):
+    """Deferred read of a :class:`TenderFolderNotCurrentRefusalFn`, consumed by the firmware store.
+
+    Tender's folder asks the firmware store what is recorded under it, so the
+    store is built first; the composition root binds this once the folder
+    service exists.
+    """
+
+    def __call__(self) -> TenderFolderNotCurrentRefusalFn: ...
+
+
+class InstallBoundReader(Protocol):
+    """Where an install's content may be removed, and what holds a change to an install back.
+
+    Both look at folders, and ``bounds`` also reads the database in its own
+    Unit of Work, so they are called from a worker thread outside any.
+    """
+
+    def refusal(self, install: RomInstall) -> Refused | None: ...
+
+    def bounds(self, installs: Sequence[RomInstall]) -> RemovalBounds[Refused | DomainRefused]: ...
 
 
 class PrepareTenderFolderFn(Protocol):

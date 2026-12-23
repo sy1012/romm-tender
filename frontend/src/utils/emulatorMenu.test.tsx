@@ -48,6 +48,7 @@ function baseConfig(overrides: Partial<EmulatorMenuConfig> = {}): EmulatorMenuCo
     emulators: [libretroEmu("mgba_libretro", "mGBA", true), libretroEmu("vbam_libretro", "VBA-M")],
     emulatorDataAvailable: true,
     emulatorDataReason: null,
+    emulatorDataSystem: null,
     emulatorSource: { kind: "retrodeck", starts_games: true },
     emulatorPlatformSystem: null,
     activeLabel: null,
@@ -65,6 +66,7 @@ describe("buildEmulatorMenu", () => {
         emulators: [],
         emulatorDataAvailable: false,
         emulatorDataReason: "sealed",
+        emulatorDataSystem: null,
         emulatorSource: { kind: "emudeck", starts_games: false },
         emulatorPlatformSystem: null,
       }),
@@ -81,6 +83,7 @@ describe("buildEmulatorMenu", () => {
         emulators: [],
         emulatorDataAvailable: false,
         emulatorDataReason: "not_set_up",
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
       }),
@@ -88,6 +91,38 @@ describe("buildEmulatorMenu", () => {
     const its = items(menu);
     expect(its).toHaveLength(1);
     expect(its[0]!.text).toBe("RetroDECK has not been set up yet, so its emulators are not established.");
+  });
+
+  it("names the system a game was installed under that the source no longer lists", () => {
+    const menu = buildEmulatorMenu(
+      baseConfig({
+        emulators: [],
+        emulatorDataAvailable: false,
+        emulatorDataReason: "system_unknown",
+        emulatorDataSystem: { system_keys: ["gbretired"], installed: true },
+        emulatorSource: { kind: "retrodeck", starts_games: true },
+        emulatorPlatformSystem: null,
+      }),
+    );
+    expect(items(menu)[0]!.text).toBe(
+      "RetroDECK does not list the system gbretired this game was installed under, so its emulators are not established.",
+    );
+  });
+
+  it("names the system a platform's source does not list, with no game installed under it", () => {
+    const menu = buildEmulatorMenu(
+      baseConfig({
+        emulators: [],
+        emulatorDataAvailable: false,
+        emulatorDataReason: "system_unknown",
+        emulatorDataSystem: { system_keys: ["gbaretired"], installed: false },
+        emulatorSource: { kind: "retrodeck", starts_games: true },
+        emulatorPlatformSystem: null,
+      }),
+    );
+    expect(items(menu)[0]!.text).toBe(
+      "RetroDECK does not list the system gbaretired, so its emulators are not established.",
+    );
   });
 
   it("says every source is switched off when that is why there is no list", () => {
@@ -316,5 +351,27 @@ describe("the choice made in ES-DE", () => {
     const texts = items(buildEmulatorMenu(baseConfig({ emulators: [shortcut] }))).map((item) => item.text);
 
     expect(texts).toContain("RPCS3 Shortcut (Standalone) (default) ✓");
+  });
+});
+
+describe("shared emulator row helpers", () => {
+  it("formats entry labels, pinned markers, notes, and active state consistently", async () => {
+    const { emulatorEntryLabel, emulatorEntryNotes, isEmulatorEntryActive } = await import("./emulatorMenu");
+    const def = libretroEmu("mgba_libretro", "mGBA", true);
+    const missing = standaloneEmu("Vita3K", false, { reason: "not_installed" });
+
+    expect(emulatorEntryLabel({ ...def, chosen_in_frontend: true }, true, true)).toBe(
+      "mGBA (default) (chosen in ES-DE) (system) ✓",
+    );
+    expect(emulatorEntryLabel({ ...def, chosen_in_frontend: true }, true, true, true)).toBe(
+      "mGBA (default) (pinned) (chosen in ES-DE) (system) ✓",
+    );
+    expect(emulatorEntryNotes(missing)).toBe(" — emulator not installed");
+    expect(emulatorEntryNotes(def)).toBe("");
+    expect(isEmulatorEntryActive(null, def)).toBe(true);
+    expect(isEmulatorEntryActive(null, missing)).toBe(false);
+    expect(isEmulatorEntryActive("Vita3K", missing)).toBe(true);
+    expect(isEmulatorEntryActive("Vita3K", def)).toBe(false);
+    expect(isEmulatorEntryActive(null, def, false)).toBe(false);
   });
 });

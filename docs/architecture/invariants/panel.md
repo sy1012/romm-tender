@@ -64,30 +64,24 @@ entry reads and binds, and the other areas: [the register's index](index.md).
   `"below_decky"` or with no such entry); nothing binds to the Quick Access window at module scope. Detail:
   `docs/architecture/qam-panel.md` → The entry
 - **Tender's section reaches Steam's game page through the ROUTE component's `renderFunc`, and never through the page
-  component's own `type`** — test + prompt-only — `frontend/src/bigpicture/patches/gamePageSeam.test.ts` pins the half
-  that is decidable without Steam: the factory predicate in both directions, that two matching factories answer as no
-  match, the shape predicate that decides whose sources are read at all, the memo selection (including an export whose
-  getter throws), and the per-render decision — wrapped once per PROPS object, never per component and never per
-  `renderFunc`. Each case mutation-checked. **Everything the install does with those answers is device-only**: obtaining
-  Steam's webpack `require`, reading the factory sources, patching the memo and adopting a mounted page are
-  `installGamePagePatch.ts`, which is coverage-exempt because a suite that faked any of it would assert against a
-  registry and a fiber tree it wrote itself. The rule spans that file, the seam module, the patch it installs
-  (`gameDetailPatch.tsx`) and the start-up check, and nothing joins them. **Why the page component is the wrong seam is
-  the half a reader will re-derive wrongly**: `@decky/ui`'s tree patcher caches the wrapped component per ORIGINAL type
-  (`dist/utils/react/treepatcher.js`, `handleStep`), so once any plugin has wrapped the page component every later
-  render goes through that cached copy and a patch installed on the original is never entered again. That is the
-  ordinary case rather than a corner: this backend starts after Steam has been running, so Decky's plugins have already
-  wrapped the page. The failure is silent and machine-dependent — green suite, green gate, and the section simply never
-  appears on a machine that runs Decky Loader while appearing on one that does not, which is the difference this program
-  exists not to depend on. Two further halves nothing checks: the install patches EVERY memo export of that module whose
-  `type` is a function rather than picking the route out (nothing on an export says which one it is, and on any other
-  export the handler finds no `renderFunc` to wrap), and the start-up check's `AppDetailsRoute` entry costs a `feature`
-  beside `appDetailsClasses`, which costs one for the same reason — every read of it is in that same patch. Moving
-  either to `panel` takes the whole interface off the air for a section outside it; moving a panel name to `feature`
-  beside them renders a hole. Prompt-only: the install patches every memo export whose `type` is a function, and the
-  start-up check's `AppDetailsRoute` and `appDetailsClasses` cost `feature`, never `panel`, and no panel name moves to
-  `feature` beside them (that renders a hole). Detail: `docs/architecture/frontend-bundles.md` → Tender's section on
-  Steam's game page
+  component's own `type`** — test + prompt-only — `frontend/src/bigpicture/patches/gamePageSeam.test.ts` pins which
+  component the pattern names and the per-render decision — wrapped once per PROPS object, never per component and never
+  per `renderFunc` — and `installGamePagePatch.test.ts` that the section arrives in what the route draws. Each case
+  mutation-checked. **Adopting a page that is already open is device-only**: it walks React's live fiber tree, which is
+  why `installGamePagePatch.ts` is coverage-exempt — a suite would assert against a tree it wrote itself. The rule spans
+  that file, the seam module, the patch it installs (`gameDetailPatch.tsx`) and the start-up check, and nothing joins
+  them. **Why the page component is the wrong seam is the half a reader will re-derive wrongly**: `@decky/ui`'s tree
+  patcher caches the wrapped component per ORIGINAL type (`dist/utils/react/treepatcher.js`, `handleStep`), so once any
+  plugin has wrapped the page component every later render goes through that cached copy and a patch installed on the
+  original is never entered again. That is the ordinary case rather than a corner: this backend starts after Steam has
+  been running, so Decky's plugins have already wrapped the page. The failure is silent and machine-dependent — green
+  suite, green gate, and the section simply never appears on a machine that runs Decky Loader while appearing on one
+  that does not, which is the difference this program exists not to depend on. One further half nothing checks: the
+  start-up check's `AppDetailsRoute` entry costs a `feature` beside `appDetailsClasses`, which costs one for the same
+  reason — every read of it is in that same patch. Moving either to `panel` takes the whole interface off the air for a
+  section outside it; moving a panel name to `feature` beside them renders a hole. Prompt-only: the start-up check's
+  `AppDetailsRoute` and `appDetailsClasses` cost `feature`, never `panel`, and no panel name moves to `feature` beside
+  them (that renders a hole). Detail: `docs/architecture/frontend-bundles.md` → Tender's section on Steam's game page
 - **While the panel is stranded it offers no press that cannot work: the stranded card stands in place of Tender's whole
   Quick Access panel and of a game page's section, the play row keeps only Resume for its game while that game runs,
   Steam's own Play on a RomM shortcut that is not running is refused** — test + prompt-only
@@ -97,34 +91,43 @@ entry reads and binds, and the other areas: [the register's index](index.md).
   `frontend/src/index.test.tsx`, `frontend/src/bigpicture/RomMGameInfoPanel.test.tsx`,
   `frontend/src/bigpicture/RomMPlaySection.test.tsx`, `frontend/src/bigpicture/CustomPlayButton.test.tsx`,
   `frontend/src/utils/launchInterceptor.test.ts`, `frontend/src/boot/FallbackActions.test.tsx` and, in the desktop dev
-  build, `frontend/src/desktop/gameview/PlayButton.test.tsx`, each in its stranded-panel `describe` block. They pin the
-  six shells a shipped bundle has that gate today: the Quick Access root (`QAMPanel` in `frontend/src/index.tsx`)
-  renders the card above its page switch, so no page component runs; the game page's section (`RomMGameInfoPanel.tsx`)
-  renders it ahead of every other card and of Loading; the play row (`RomMPlaySection.tsx`) drops its gears, its version
-  and disc pickers and the two badges whose tabs the card replaced, and stays hidden under a version error or a pending
-  migration as it is otherwise; the play button (`CustomPlayButton.tsx`) renders nothing unless its game runs, and then
-  Resume without the chevron whose only entry was Stop Game; the launch interceptor
-  (`frontend/src/utils/launchInterceptor.ts`) refuses a start after its cancel and before the launch gate asks anything;
-  the fallback page's actions (`frontend/src/boot/FallbackActions.tsx`) give way to the answer — every button but
-  Restart Steam, which asks Steam rather than the backend — with the line that an update's result shows after the reload
-  or restart that answer names. In the desktop dev build the desktop client's Play button
-  (`frontend/src/desktop/gameview/PlayButton.tsx`) renders nothing, since it has no Resume and PLAY, STOP and RESOLVE
-  CONFLICT each need the backend, pinned by the stranded-panel `describe` block of
-  `frontend/src/desktop/gameview/PlayButton.test.tsx`. **Why**: a stranded panel is never admitted again — it holds the
-  token of a backend process that is gone — so every press that reaches the backend could only fail. Before #2275 each
-  such press failed in a way of its own: some with the answer, some with a bare failure, some with a wrong reason, some
-  with nothing at all, leaving a switch at a value that was never saved; Play on a page opened before the restart
-  started the game without its pre-launch save sync. A gate at the shells covers a press added inside them later without
-  a change of its own, where a message per press would be a rule every new failure path has to remember. **What fails
-  green**: a new surface outside the shells — another element injected into Steam's game page, another hook on Steam's
-  launch — offers presses that can only fail, and nothing notices: `api/host` is stubbed suite-wide, so a test of that
-  surface sees a stranded panel only if it arranges one (`frontend/src/test-utils/stranded-panel.ts`). That half is
-  prompt-only: such a surface gates itself on `useStrandedAnswer()` in a component or `strandedAnswer()` in a handler.
-  **The exceptions are deliberate**: a Tender dialog or menu already open when the panel is stranded stays open and its
-  buttons fail as before (#2275 D6), since closing every one would need one opener in place of `showModal` and
+  build, `frontend/src/desktop/gameview/PlayButton.test.tsx`,
+  `frontend/src/desktop/gameview/EmulationSettings.test.tsx`,
+  `frontend/src/desktop/gameview/SaveManagementCard.test.tsx` and
+  `frontend/src/desktop/gameview/AchievementsCard.test.tsx`, each in its stranded-panel `describe` block (or
+  `"gates before mounting content"` in `SaveManagementCard.test.tsx`). They pin the six shells a shipped bundle has that
+  gate today: the Quick Access root (`QAMPanel` in `frontend/src/index.tsx`) renders the card above its page switch, so
+  no page component runs; the game page's section (`RomMGameInfoPanel.tsx`) renders it ahead of every other card and of
+  Loading; the play row (`RomMPlaySection.tsx`) drops its gears, its version and disc pickers and the two badges whose
+  tabs the card replaced, and stays hidden under a version error or a pending migration as it is otherwise; the play
+  button (`CustomPlayButton.tsx`) renders nothing unless its game runs, and then Resume without the chevron whose only
+  entry was Stop Game; the launch interceptor (`frontend/src/utils/launchInterceptor.ts`) refuses a start after its
+  cancel and before the launch gate asks anything; the fallback page's actions (`frontend/src/boot/FallbackActions.tsx`)
+  give way to the answer — every button but Restart Steam, which asks Steam rather than the backend — with the line that
+  an update's result shows after the reload or restart that answer names. In the desktop dev build the desktop client's
+  Play button (`frontend/src/desktop/gameview/PlayButton.tsx`) renders nothing, and the Emulation card
+  (`frontend/src/desktop/gameview/EmulationSettings.tsx`), Saves card
+  (`frontend/src/desktop/gameview/SaveManagementCard.tsx`) and Achievements card
+  (`frontend/src/desktop/gameview/AchievementsCard.tsx`) render nothing and issue no backend reads, since none of them
+  has Resume and their reads or presses need the backend, pinned by the stranded-panel `describe` blocks of
+  `frontend/src/desktop/gameview/PlayButton.test.tsx`, `frontend/src/desktop/gameview/EmulationSettings.test.tsx` and
+  `frontend/src/desktop/gameview/AchievementsCard.test.tsx` and the stranded-panel test in
+  `frontend/src/desktop/gameview/SaveManagementCard.test.tsx`. **Why**: a stranded panel is never admitted again — it
+  holds the token of a backend process that is gone — so every press that reaches the backend could only fail. Before
+  #2275 each such press failed in a way of its own: some with the answer, some with a bare failure, some with a wrong
+  reason, some with nothing at all, leaving a switch at a value that was never saved; Play on a page opened before the
+  restart started the game without its pre-launch save sync. A gate at the shells covers a press added inside them later
+  without a change of its own, where a message per press would be a rule every new failure path has to remember. **What
+  fails green**: a new surface outside the shells — another element injected into Steam's game page, another hook on
+  Steam's launch — offers presses that can only fail, and nothing notices: `api/host` is stubbed suite-wide, so a test
+  of that surface sees a stranded panel only if it arranges one (`frontend/src/test-utils/stranded-panel.ts`). That half
+  is prompt-only: such a surface gates itself on `useStrandedAnswer()` in a component or `strandedAnswer()` in a
+  handler. **The exceptions are deliberate**: a Tender dialog or menu already open when the panel is stranded stays open
+  and its buttons fail as before (#2275 D6), since closing every one would need one opener in place of `showModal` and
   `showContextMenu` everywhere one is opened, and Stop Game in a menu opened before the strand says at once that it
   cannot stop the game; a Play press on a game already running passes the interceptor, whose running-game guard comes
   before the cancel. Detail: `docs/architecture/loading-the-panel.md` → What the stranded panel is told
+
 - **Every write into per-rom detail state that crosses an `await` is bound to a rom identity** — test + prompt-only
 
   The store (`frontend/src/utils/gameDetailStore.ts`) via `writerForRom`, or the answer's own `rom_id` in
@@ -132,28 +135,57 @@ entry reads and binds, and the other areas: [the register's index](index.md).
   `frontend/src/bigpicture/panelEvents.ts` and `frontend/src/bigpicture/panelTabContent.tsx` via `RomBinding`
   (`bindRom`, `bindRomInState`); `useAchievements` (`frontend/src/utils/achievements.ts`) by tagging each answer with
   the rom it was read for (`forRom`) and showing it only while that rom shows, and `useRomMetadata`
-  (`frontend/src/utils/useRomMetadata.ts`) the same way. Two answers for the SAME rom are ordered by a sequence taken at
-  issue (`loadSeq`, `saveStatusSeq`, `takeReadTicket`). Ordered but unbound: the two identity writes (the store's
-  `loadDetail`, the panel's `loadData`) and the panel's lazy SAVES-tab slot load
-  (`frontend/src/bigpicture/panelSlotsLoad.ts`, raw setter, `slots` ticket); neither bound nor ordered: the store's
-  `cached.bios_status` fold. The panel's `rereadBiosAnswer`, which `handleBiosChange` and a press on the BIOS tab both
-  read through, is bound and ordered (`bios` ticket). The play button is NOT covered
+  (`frontend/src/utils/useRomMetadata.ts`), `EmulationSettings` (`frontend/src/desktop/gameview/EmulationSettings.tsx`,
+  in the desktop dev build), `SaveManagementCard` (`frontend/src/desktop/gameview/SaveManagementCard.tsx`, in the
+  desktop dev build — keyed by `detail.romId` on `SaveManagementCardContent` so a version switch tears down its subtree
+  alongside `isCancelled()` and `mountedRef` guards across `SaveManagementCard.tsx`, `DesktopSlotPanel`
+  (`frontend/src/desktop/gameview/DesktopSlotPanel.tsx` / `frontend/src/utils/useSlotPanelState.ts`) and
+  `DesktopVersionHistory` (`frontend/src/desktop/gameview/DesktopVersionHistory.tsx` /
+  `frontend/src/utils/useFileVersionHistory.ts`)) and `AchievementsCard`
+  (`frontend/src/desktop/gameview/AchievementsCard.tsx`, in the desktop dev build — keyed by `romId` on
+  `AchievementsCardContent` over `useAchievements`) the same way. Both disc selectors
+  (`frontend/src/bigpicture/DiscSelector.tsx`, `frontend/src/desktop/gameview/DiscSelector.tsx`) read and pick through
+  `useDiscSelection` (`frontend/src/utils/useDiscSelection.ts`), which compares the rom a disc read or a pick was issued
+  for with the rom it holds bound (`romIdRef`) and drops the answer where the two differ; the detail read that sets that
+  ref is ordered by `initSeq`, so only the newest binds. The Saves tab's slot panels and version lists
+  (`frontend/src/bigpicture/SavesTab.tsx`, `frontend/src/bigpicture/saves/SlotPanel.tsx`) carry the rom in their React
+  key, so a change of rom mounts them anew and an answer for the previous one lands in a panel that is gone. Two answers
+  for the SAME rom are ordered by a sequence taken at issue (`loadSeq`, `saveStatusSeq`, `takeReadTicket`,
+  `EmulationSettings`'s `readSeqRef`, `useRomAnswer`'s `latestRead` in `frontend/src/desktop/gameview/useRomAnswer.ts`
+  and `useDesktopSlotState`'s `slotLoadSeqRef` in `SaveManagementCard.tsx`, `useSlotPanelState`'s `slotSavesSeqRef`, and
+  `useFileVersionHistory`'s `readSeqRef`). Ordered but unbound: the two identity writes (the store's `loadDetail`, the
+  panel's `loadData`), `useDiscSelection`'s detail read that sets `romIdRef` (`initSeq`) and the panel's lazy SAVES-tab
+  slot load (`frontend/src/bigpicture/panelSlotsLoad.ts`, raw setter, `slots` ticket); neither bound nor ordered: the
+  store's `cached.bios_status` fold. `useStrandedCheck` in `SaveManagementCard.tsx` is bound by the subtree `key` and
+  ordered by its effect's cleanup. The panel's `rereadBiosAnswer`, which `handleBiosChange` and a press on the BIOS tab
+  both read through, is bound and ordered (`bios` ticket). The play button is NOT covered
 
   The panel component itself holds none of these writes. `RomBinding` is built by `bindRom` for a read a run of the
   `[appId]` effect issued and by `bindRomInState` for the active tab's panes, whose writer is built during render; the
-  achievements load's tagging means its state cannot outlive the identity it was read for; `useRomMetadata` is the
-  desktop game view's metadata read. A version switch changes the rom without closing, so neither the store's generation
-  counter nor the panel's `[appId]` effect sees this class. Binding answers the wrong-rom question only; the ordering of
-  two answers for the SAME rom is #1717. Four writes are unbound. Three are ordered: the two identity writes install
-  what a binding would compare against, so ordering is all they can have. The fourth, the store's `cached.bios_status`
-  fold, has neither — it runs in the same synchronous run as its guard. The event lane's `rereadBiosAnswer` re-reads
-  `get_bios_status` for the rom it shows, whose emulator is resolved per ROM — a per-game pin over the platform's pick —
-  and takes the `bios` ticket the panel's other BIOS re-reads take (#1718). The play button's exclusion is #1714. The
-  panel's fourteen bound sites each carry a version-switch test (`frontend/src/bigpicture/RomMGameInfoPanel.test.tsx`),
-  and `useRomMetadata`'s binding is pinned by `frontend/src/utils/useRomMetadata.test.ts`; the store side and every new
-  write site on either are prompt-only, because a checker scoped to the store's own function bodies would be green on
-  the case this rule was written for. The reasons behind the two writer mechanisms live at `writerForRom` and
-  `RomBinding` — do not restate them here
+  achievements load's tagging means its state cannot outlive the identity it was read for; `useRomMetadata`,
+  `EmulationSettings`, `SaveManagementCard` and `AchievementsCard` are the desktop game view's metadata, BIOS /
+  launch-verdict, save-sync and achievements reads. A version switch changes the rom without closing, so neither the
+  store's generation counter nor the panel's `[appId]` effect sees this class. Binding answers the wrong-rom question
+  only; the ordering of two answers for the SAME rom is #1717. Five writes are unbound. Four are ordered: the two
+  identity writes and `useDiscSelection`'s detail read (one write, which both selectors share) install what a binding
+  would compare against, so ordering is all they can have, and the fourth is the panel's lazy SAVES-tab slot load,
+  ordered by the `slots` ticket. The fifth, the store's `cached.bios_status` fold, has neither — it runs in the same
+  synchronous run as its guard. The event lane's `rereadBiosAnswer` re-reads `get_bios_status` for the rom it shows,
+  whose emulator is resolved per ROM — a per-game pin over the platform's pick — and takes the `bios` ticket the panel's
+  other BIOS re-reads take (#1718). The play button's exclusion is #1714. The panel's fourteen bound sites each carry a
+  version-switch test (`frontend/src/bigpicture/RomMGameInfoPanel.test.tsx`), `useRomMetadata`'s, `EmulationSettings`'s,
+  `SaveManagementCard`'s and `AchievementsCard`'s bindings are pinned by `frontend/src/utils/useRomMetadata.test.ts`,
+  `frontend/src/desktop/gameview/EmulationSettings.test.tsx`,
+  `frontend/src/desktop/gameview/SaveManagementCard.test.tsx` and
+  `frontend/src/desktop/gameview/AchievementsCard.test.tsx`, `useDiscSelection`'s by the version-switch tests of both
+  selectors in `frontend/src/bigpicture/DiscSelector.test.tsx` and
+  `frontend/src/desktop/gameview/DiscSelector.test.tsx`, and the Saves tab's keys by
+  `frontend/src/bigpicture/SavesTab.panelState.test.tsx` and
+  `frontend/src/bigpicture/saves/VersionHistoryPanel.test.tsx`; the store side and every new write site on either are
+  prompt-only, because a checker scoped to the store's own function bodies would be green on the case this rule was
+  written for. The reasons behind the two writer mechanisms live at `writerForRom` and `RomBinding` — do not restate
+  them here
+
 - **Every row a reader must be able to reach on a QAM page is a row Steam can focus — a toggle, a button, or a
   `Focusable` declaring a stop of its own, including a table row with no action of its own** — check + prompt-only
 
@@ -195,6 +227,7 @@ entry reads and binds, and the other areas: [the register's index](index.md).
   that half either, and the suite is blind to it for the same reason — a page whose only control is a library's length
   below the point it opens at renders exactly like one whose control is a press away. Detail:
   `docs/architecture/qam-panel.md`, "Building blocks"
+
 - **A list-and-detail page opens on the row it was opened WITH, not on its first row** — test + prompt-only — On that
   layout focus selects, so entry focus landing anywhere selects what it lands on. `ListDetail.test.tsx` pins the mark
   and that it moves with the selection, `WidePage.test.tsx` pins that the frame asks for the declared stop, and both use

@@ -174,7 +174,12 @@ function coreOffer(core: CoreAnswer, readRefusal: string | undefined): CoreOffer
     return { kind: "blocked", reason: failed, notice: failed };
   }
   if (!core.emulator_data_available) {
-    const absent = emulatorDataReasonSentence(core.emulator_data_reason, core.emulator_source, core.platform_system);
+    const absent = emulatorDataReasonSentence(
+      core.emulator_data_reason,
+      core.emulator_source,
+      core.platform_system,
+      core.emulator_data_system,
+    );
     return { kind: "blocked", reason: absent, notice: absent };
   }
   // An EMPTY menu first, because it is the one case where no game of the
@@ -312,10 +317,14 @@ const BiosSection: FC<{ row: PlatformRow; state: PlatformsPageState; firmware: F
   // where a file can be put instead. A verdict the resolver left open over an
   // emulator it DID read is not this. It decides one extra LINE only — what the
   // pane offers to fetch is a separate question with a separate input, in
+  // `utils/useBiosActions.ts` (`useBiosTable`, `biosBulkOffer`), drawn by
   // `bios/BiosFiles.tsx`.
   const nothingEstablished = firmware.bios_level === "unknown" && firmware.emulator_read === false;
   // Why a download here lands in Tender's firmware store and is linked nowhere.
-  const storeOnly = storeOnlySentence(firmware.store_only, firmware.active_core_label ?? null, row.name);
+  const storeOnly = storeOnlySentence(firmware.store_only, firmware.active_core_label ?? null, row.name, {
+    source: firmware.emulator_source,
+    platformSystem: firmware.platform_system,
+  });
 
   return (
     <div ref={attachRoot}>
@@ -496,6 +505,7 @@ export const PlatformDetail: FC<{ row: PlatformRow; state: PlatformsPageState }>
                 emulators: offer.core.emulators,
                 emulatorDataAvailable: offer.core.emulator_data_available,
                 emulatorDataReason: offer.core.emulator_data_reason,
+                emulatorDataSystem: offer.core.emulator_data_system,
                 emulatorSource: offer.core.emulator_source,
                 emulatorPlatformSystem: offer.core.platform_system,
                 activeLabel: offer.core.active_core_label,
@@ -525,7 +535,7 @@ export const PlatformDetail: FC<{ row: PlatformRow; state: PlatformsPageState }>
       <HeaderFacts
         testId="platform-counts"
         parts={[
-          { text: `${pluralize(row.romCount, "version")} on RomM` },
+          ...(row.romCount === null ? [] : [{ text: `${pluralize(row.romCount, "version")} on RomM` }]),
           ...(row.reachableCount === null ? [] : [{ text: `${pluralize(row.reachableCount, "version")} in Steam` }]),
         ]}
       />

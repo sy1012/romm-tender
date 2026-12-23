@@ -24,7 +24,7 @@ from fakes.fake_firmware_resolver import FakeFirmwareResolver
 from fakes.fake_listing_refiler import FakeListingRefiler
 from fakes.fake_path_exists_reader import FakePathExistsReader
 from fakes.fake_platform_core_reader import FakePlatformCoreReader
-from fakes.fake_platform_systems import RETRODECK_SOURCE, FakePlatformSystems
+from fakes.fake_platform_systems import FakePlatformSystems, platform_answer
 from fakes.fake_retrodeck_folders import FakeRetroDeckFolders
 from fakes.fake_settings_persister import FakeSettingsPersister
 from fakes.fake_start_commands import FakeStartCommands
@@ -50,18 +50,19 @@ from domain.firmware_wants import (
     FolderFile,
     FolderVerdict,
 )
-from domain.platform_system import NO_SYSTEM, SWITCHED_OFF, PlatformSystem
+from domain.platform_system import NO_SYSTEM, SWITCHED_OFF
 from domain.retrodeck_folders import GAME_DOWNLOAD, finding_refusal, no_bios_root, switched_off
 from domain.rom import Rom
-from domain.rom_install import RomInstall
-from lib.errors import Refused, RommConnectionError, ServerUnreachable
+from domain.rom_install import InstallOrigin, RomInstall
+from domain.tender_folder import DRIVE_NOT_MOUNTED, FOLDER_NOT_CURRENT
+from lib.errors import Refused, RommConnectionError, RommPlatformListingUnreadable, ServerUnreachable, classify_error
 from services.active_core_resolver import ActiveCoreResolver, ActiveCoreResolverConfig
 from services.cores import CoreService, CoreServiceConfig
 from services.firmware import FirmwareService, FirmwareServiceConfig
 from services.firmware.deletion import FirmwareDeletionIncomplete
 from services.firmware.emulator_answers import EmulatorAnswer, emulator_fields
 from services.firmware.status import FirmwareStatusReader
-from services.firmware.store import FetchOutcome, FirmwareStore, FirmwareStoreConfig
+from services.firmware.store import FetchOutcome, FirmwareStore, FirmwareStoreConfig, StoreFileHeldBack
 from services.game_detail import GameDetailService, GameDetailServiceConfig
 from services.platform_picks import PlatformPicks, PlatformPicksConfig
 
@@ -211,6 +212,7 @@ def _make_firmware_service(
             platform_firmware_resolver=resolver,
             platform_systems=platform_systems if platform_systems is not None else FakePlatformSystems(),
             prepare_folder=prepare_folder,
+            not_current_refusal=lambda: lambda folder: None,
             uow_factory=uows,
             clock=clock,
             data_dir=data_dir
@@ -3909,7 +3911,7 @@ def _rom_scoped_surfaces(
             path_exists=FakePathExistsReader(),
             retrodeck_folders=FakeRetroDeckFolders(),
             platform_systems=platform_systems,
-            candidate_probe=lambda platform_slug, fs_name: False,
+            candidate_probe=lambda keys, fs_name: False,
         )
     )
     return cores, detail, fw
@@ -6151,12 +6153,12 @@ class TestPerCoreFiltering:
 
 
 class TestCheckPlatformBiosPreResolvedCore:
-    """R8: ``check_platform_bios`` takes a pre-resolved ``active_core_so``.
+    """R8: ``check_platform_bios`` takes a pre-resolved ``launching_emulator``.
 
-    The per-game game-detail path resolves the active ``.so`` upstream (folding
-    the ``emulator_override`` pin) and passes it in; the platform-level callers
-    pass ``None`` to mean "use the system default". The filter's ``required_count``
-    must follow the pre-resolved core, not the system default.
+    The per-game game-detail path resolves the ROM's emulator upstream (folding
+    the ``emulator_override`` pin) and passes it in, or ``None`` where nothing
+    could be resolved, to mean "use the platform's own pick". The filter's
+    ``required_count`` must follow the pre-resolved emulator, not the platform's.
     """
 
     def _gba_two_core_service(self, fw, firmware_list):
@@ -6172,35 +6174,30 @@ class TestCheckPlatformBiosPreResolvedCore:
 
     @pytest.mark.asyncio
     async def test_pre_resolved_core_drives_filter_over_system_default(self, fw, tmp_path):
-        """A passed-in ``active_core_so`` overrides the system default for required_count.
+        """A passed-in ``launching_emulator`` decides ``required_count`` over the platform's own pick.
 
-        The system default (set on the fake) is mGBA — which treats gba_bios.bin as
-        optional. Passing the per-game override ``gpsp_libretro`` flips the file to
-        required, proving the pre-resolved core (not the system default) feeds the
-        filter and that ``get_active_core`` is NOT consulted when a core is supplied.
+        gpSP requires gba_bios.bin where mGBA treats it as optional, so a count
+        of 1 proves the passed emulator feeds the filter.
         """
         firmware_list = [
             {"id": 1, "file_name": "gba_bios.bin", "platform_slug": "gba", "md5_hash": ""},
         ]
         self._gba_two_core_service(fw, firmware_list)
-        # System default = mGBA (optional). The per-game override should win.
-        fw._config.core_info.active_core = ("mgba_libretro", "mGBA")
+        _set_platform_emulator(fw, "mgba_libretro", "mGBA")
 
         with patch.object(_resolver(fw), "bios_root", str(tmp_path / "bios")):
             result = await fw.check_platform_bios("gba", "gba", launching_emulator=_pick(_id("gpsp_libretro"), "gpSP"))
 
         assert result["needs_bios"] is True
         assert result["required_count"] == 1  # gpSP requires gba_bios.bin
-        # The pre-resolved core short-circuits the system-default read entirely.
-        assert fw._config.core_info.active_core_calls == []
 
     @pytest.mark.asyncio
     async def test_none_falls_back_to_system_default(self, fw, tmp_path):
         """``launching_emulator=None`` resolves the platform's own emulator.
 
-        Same declarations, no per-game core: the platform-level path resolves the
-        platform's pick (mGBA → optional) so ``required_count`` is 0 — the
-        opposite of the override case, locking in the result-flip.
+        Same declarations, no per-game core: ``None`` resolves the platform's
+        own pick (mGBA → optional) so ``required_count`` is 0 — the opposite of
+        the override case, locking in the result-flip.
         """
         firmware_list = [
             {"id": 1, "file_name": "gba_bios.bin", "platform_slug": "gba", "md5_hash": ""},
@@ -6274,7 +6271,7 @@ class TestASingleDownloadThatFails:
         "file_name": "dc_boot.bin",
         "md5_hash": "a" * 32,
     }
-    _TMP = "/fake/Tender/bios/dc/dc_boot.bin.tmp"
+    _TMP = "/fake/Tender/bios/dc/dc_boot.bin.tender-partial"
 
     def _service(self, fake_romm_api, store: FakeFirmwareFileStore) -> FirmwareService:
         fake_romm_api.seed_firmware("dc", dict(self._FW))
@@ -6365,9 +6362,9 @@ class TestASingleDownloadThatFails:
 
 
 class TestABatchDownloadCarriesOnPastAFailedFile:
-    """A file whose download this service refuses (``Refused``) or that meets a RomM error is logged, named in the
-    errors and passed over; anything else ends the batch, Tender's folder that cannot be reached included — no later
-    file could land either.
+    """A file whose download this service refuses (``Refused``) or that meets a RomM error is named in the errors and
+    passed over, and so is a store file held back for its Tender folder; anything else ends the batch, the folder the
+    settings name that cannot be reached included — no later file could land either.
     """
 
     _NAMES = ("refused", "romm_error", "fetched")
@@ -6426,6 +6423,46 @@ class TestABatchDownloadCarriesOnPastAFailedFile:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("entry", ["download_all_firmware", "download_required_firmware"])
+    async def test_a_file_held_back_for_its_folder_is_named_with_the_reason_and_the_rest_fetched(self, tmp_path, entry):
+        fw = self._service(tmp_path)
+        attempted = []
+        why = "Tender's files are recorded under /old/Tender, but the settings name /new/Tender as Tender's folder."
+
+        def fake_fetch(_platform_slug, _platform_folder, firmware):
+            attempted.append(firmware["id"])
+            if firmware["id"] == 2:
+                raise StoreFileHeldBack(why, folder="/old/Tender", state=FOLDER_NOT_CURRENT)
+            return FetchOutcome(file_name=firmware["file_name"], downloaded=True)
+
+        with patch.object(fw._store, "do_fetch", side_effect=fake_fetch):
+            result = await getattr(fw, entry)("dc", "dc")
+
+        assert attempted == [1, 2, 3]
+        assert result["downloaded"] == 2
+        assert result["failed"] == ["romm_error.bin"]
+        assert result["message"].endswith(f"(1 failed: romm_error.bin). Left romm_error.bin where it is: {why}")
+
+    @pytest.mark.asyncio
+    async def test_several_files_held_back_are_counted_with_the_first_ones_reason(self, tmp_path):
+        fw = self._service(tmp_path)
+        why = "Tender's files are recorded under /old/Tender, but the settings name /new/Tender as Tender's folder."
+
+        def fake_fetch(_platform_slug, _platform_folder, firmware):
+            if firmware["id"] in (2, 3):
+                raise StoreFileHeldBack(why, folder="/old/Tender", state=FOLDER_NOT_CURRENT)
+            return FetchOutcome(file_name=firmware["file_name"], downloaded=True)
+
+        with patch.object(fw._store, "do_fetch", side_effect=fake_fetch):
+            result = await fw.download_all_firmware("dc", "dc")
+
+        assert result["downloaded"] == 1
+        assert result["failed"] == ["romm_error.bin", "fetched.bin"]
+        assert result["message"].endswith(
+            f"(2 failed: romm_error.bin, fetched.bin). Left 2 file(s) where they are: {why}"
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("entry", ["download_all_firmware", "download_required_firmware"])
     async def test_tenders_folder_that_cannot_be_reached_ends_the_batch(self, tmp_path, entry):
         fw = self._service(tmp_path)
         attempted = []
@@ -6433,7 +6470,12 @@ class TestABatchDownloadCarriesOnPastAFailedFile:
         def fake_fetch(_platform_slug, _platform_folder, firmware):
             attempted.append(firmware["id"])
             if firmware["id"] == 2:
-                raise Refused("folder_unreachable", "Tender's folder cannot be reached.")
+                raise Refused(
+                    "folder_unreachable",
+                    "Tender's folder at /new/Tender cannot be reached: the drive is not connected.",
+                    folder="/new/Tender",
+                    state=DRIVE_NOT_MOUNTED,
+                )
             return FetchOutcome(file_name=firmware["file_name"], downloaded=True)
 
         with patch.object(fw._store, "do_fetch", side_effect=fake_fetch):
@@ -6612,6 +6654,33 @@ class TestTheListingMovesOlderEntries:
         fw._listing.get_firmware_list()
 
         assert refiling.listings == []
+
+
+class TestFirmwareThatIsNoList:
+    """A platform whose firmware is no list fails the firmware read as an unreadable listing."""
+
+    _LISTING: ClassVar[list[dict[str, Any]]] = [{"id": 1, "slug": "psx", "fs_slug": "ps", "firmware": {"id": 7}}]
+
+    def test_without_a_cache_it_raises_with_the_listing_s_reason(self):
+        api = MagicMock()
+        api.list_platforms.return_value = self._LISTING
+        fw = _make_firmware_service(romm_api=api, uow_factory=FakeUnitOfWorkFactory(FakeUnitOfWork()))
+
+        with pytest.raises(RommPlatformListingUnreadable) as excinfo:
+            fw._listing.get_firmware_list()
+
+        assert classify_error(excinfo.value) == (
+            "platform_listing_unreadable",
+            "RomM's platform list could not be read (/api/platforms): platform ps lists firmware that is no list",
+        )
+
+    def test_with_a_cache_it_answers_the_cache(self):
+        api = MagicMock()
+        api.list_platforms.return_value = self._LISTING
+        fw = _make_firmware_service(romm_api=api, uow_factory=FakeUnitOfWorkFactory(FakeUnitOfWork()))
+        fw._listing._firmware_cache = [{"id": 3, "file_name": "kept.bin"}]
+
+        assert fw._listing.get_firmware_list() == [{"id": 3, "file_name": "kept.bin"}]
 
 
 class TestFirmwareListCache:
@@ -7156,6 +7225,7 @@ class TestThePlatformsSystem:
             platform_slug="dc",
             system="naomi",
             installed_at="2026-01-01T00:00:00+00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
 
         await fw.check_platform_bios("dc", "dc", install=install)
@@ -7176,7 +7246,7 @@ class TestThePlatformsSystem:
     @pytest.mark.asyncio
     async def test_a_platform_with_no_system_reads_no_firmware_and_says_why(self, firmware):
         resolver = FakeFirmwareResolver()
-        platform = PlatformSystem(NO_SYSTEM, "dc", "Dreamcast", source=RETRODECK_SOURCE)
+        platform = platform_answer(NO_SYSTEM, "dc", name="Dreamcast")
         fw, core_info = self._service(firmware, FakePlatformSystems(answers={"dc": platform}), resolver)
         _stub_listing(fw, [{"id": 1, "file_name": "dc_boot.bin", "platform_slug": "dc"}])
 
@@ -7188,7 +7258,9 @@ class TestThePlatformsSystem:
         assert answer["platform_system"] == {
             "state": "no_system",
             "source": "retrodeck",
-            "system": None,
+            "systems": [],
+            "slug": "dc",
+            "folder": None,
             "platform": "Dreamcast",
         }
 
@@ -7216,6 +7288,7 @@ class TestThePlatformsSystem:
                     platform_slug="dc",
                     system="naomi",
                     installed_at="2026-01-01T00:00:00+00:00",
+                    origin=InstallOrigin.DOWNLOADED,
                 )
             )
 
@@ -7267,6 +7340,7 @@ class TestThePlatformsSystem:
                     platform_slug="dc",
                     system="naomi",
                     installed_at="2026-01-01T00:00:00+00:00",
+                    origin=InstallOrigin.DOWNLOADED,
                 )
             )
 
@@ -7291,7 +7365,7 @@ class TestThePlatformsSystem:
     async def test_its_bios_download_lands_in_the_store_only(self, firmware, tmp_path, state):
         """A platform with no system to link for still downloads; nothing asks an emulator source about it."""
         resolver = FakeFirmwareResolver()
-        platform = PlatformSystem(state, "dc", "Dreamcast", system="dreamcast", source=RETRODECK_SOURCE)
+        platform = platform_answer(state, "dc", "dreamcast", name="Dreamcast")
         fw, _ = self._service(firmware, FakePlatformSystems(answers={"dc": platform}), resolver)
         _stub_listing(fw, [{"id": 1, "file_name": "dc_boot.bin", "platform_slug": "dc"}])
 

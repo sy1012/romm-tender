@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from domain.launchability import NEEDS_INSTALLING, NOT_A_LAUNCH_FILE, STARTS, Launchability
+from domain.launchability import (
+    CONTENT_UNCHECKED,
+    FRONTEND_WOULD_NOT_LIST,
+    STARTS,
+    Launchability,
+    LaunchStatement,
+)
 from domain.package_install import (
     COMMAND_INCOMPLETE,
     SEVERAL_GAMES,
@@ -62,26 +68,33 @@ class TestTheDrivesGameFolder:
         assert drive_game_folder("") is None
 
 
-def _verdict(state: str) -> Launchability:
+def _verdict(*reasons: str) -> Launchability:
+    statements = tuple(LaunchStatement(reason) for reason in reasons)
     return Launchability(
-        state=state,
+        state=STARTS,
         entry="RPCS3 Directory (Standalone)",
         system="ps3",
-        file="EBOOT.BIN",
         extension=".bin",
+        content_path="/in/EBOOT.BIN",
         starts_from=(".iso", ".ps3"),
+        reason=statements[0].reason if statements else None,
+        statements=statements,
     )
 
 
 class TestTheVerdict:
-    def test_a_refusal_by_the_accept_list_alone_starts(self):
-        verdict = package_installed_verdict(_verdict(NOT_A_LAUNCH_FILE))
+    def test_that_the_frontend_would_not_list_an_installed_title_is_not_said(self):
+        verdict = package_installed_verdict(_verdict(FRONTEND_WOULD_NOT_LIST))
 
-        assert verdict.state == STARTS
-        assert verdict.starts_from == ()
+        assert (verdict.state, verdict.reason, verdict.statements) == (STARTS, None, ())
+
+    def test_what_else_is_said_beside_the_start_stands(self):
+        verdict = package_installed_verdict(_verdict(FRONTEND_WOULD_NOT_LIST, CONTENT_UNCHECKED))
+
+        assert (verdict.reason, verdict.statements) == (CONTENT_UNCHECKED, (LaunchStatement(CONTENT_UNCHECKED),))
 
     def test_every_other_verdict_stands(self):
-        verdict = _verdict(NEEDS_INSTALLING)
+        verdict = _verdict(CONTENT_UNCHECKED)
 
         assert package_installed_verdict(verdict) is verdict
 

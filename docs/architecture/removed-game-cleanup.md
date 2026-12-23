@@ -11,26 +11,28 @@ to [save-file-sync-architecture.md](save-file-sync-architecture.md); shortcut id
 
 ## Where the code lives
 
-| Module                            | Responsibility                                                         |
-| --------------------------------- | ---------------------------------------------------------------------- |
-| `services/prune/service.py`       | Use-case facade and the ephemeral per-run state                        |
-| `services/prune/preview.py`       | Builds the candidate preview (sizes, groups, warnings)                 |
-| `services/prune/registry.py`      | Discovers candidates from local rows and fetch generations             |
-| `services/prune/recovery.py`      | Sequences bundle creation and sealing                                  |
-| `services/prune/executor.py`      | Sequences a confirmed group's phases and arms its recovery bundle      |
-| `services/prune/planning.py`      | Decides what a group would do, or the reason it is refused             |
-| `services/prune/liveness.py`      | Namespace-bound exact-ID proof — the only deletion authority           |
-| `services/prune/steam_actions.py` | Requests the frontend's Steam mutations and reads their outcome        |
-| `services/prune/finalize.py`      | Revalidates every proof, then runs the irreversible cascade            |
-| `services/prune/save_locks.py`    | Holds save locks over an ownership set proven stable under them        |
-| `services/prune/results.py`       | Shapes progress/completion frames and terminal group results           |
-| `services/prune/requests.py`      | Parses and validates the wire payloads                                 |
-| `services/prune_leases.py`        | Renews, releases and disowns the leases the frontend holds             |
-| `lib/prune_conflicts.py`          | The prune conflicts — operations, leases, reservations and run claims  |
-| `lib/conflict_rules.py`           | The conflict rules a use case checks; holds its operation and leases   |
-| `adapters/recovery_bundle.py`     | Writes, checksums, seals and publishes a recovery bundle               |
-| `adapters/steam_recovery.py`      | Captures Steam-only state; edits the controller value in `localconfig` |
-| `adapters/descriptor_paths.py`    | Descriptor-relative, no-follow claim capture and claimed mutation      |
+| Module                                    | Responsibility                                                                                                     |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `services/prune/service.py`               | Use-case facade and the ephemeral per-run state                                                                    |
+| `services/prune/preview.py`               | Builds the candidate preview (sizes, groups, warnings)                                                             |
+| `services/prune/registry.py`              | Discovers candidates from local rows and fetch generations                                                         |
+| `services/prune/recovery.py`              | Sequences bundle creation and sealing                                                                              |
+| `services/prune/executor.py`              | Sequences a confirmed group's phases and arms its recovery bundle                                                  |
+| `services/prune/planning.py`              | Decides what a group would do, or the reason it is refused                                                         |
+| `services/prune/liveness.py`              | Namespace-bound exact-ID proof — the only deletion authority                                                       |
+| `services/prune/steam_actions.py`         | Requests the frontend's Steam mutations and reads their outcome                                                    |
+| `services/prune/finalize.py`              | Revalidates every proof, then runs the irreversible cascade                                                        |
+| `services/prune/save_locks.py`            | Holds save locks over an ownership set proven stable under them                                                    |
+| `services/prune/results.py`               | Shapes progress/completion frames and terminal group results                                                       |
+| `services/prune/requests.py`              | Parses and validates the wire payloads                                                                             |
+| `services/prune_leases.py`                | Renews, releases and disowns the leases the frontend holds                                                         |
+| `lib/prune_conflicts.py`                  | The prune conflicts — operations, leases, reservations and run claims                                              |
+| `lib/conflict_rules.py`                   | The conflict rules a use case checks; holds its operation and leases                                               |
+| `adapters/recovery_bundle.py`             | Writes, checksums, seals and publishes a recovery bundle                                                           |
+| `adapters/steam_recovery.py`              | Captures Steam-only state; edits the controller value in `localconfig`                                             |
+| `adapters/descriptor_paths/_traversal.py` | Descriptor-relative, no-follow traversal below a root, with its mount and identity checks                          |
+| `adapters/descriptor_paths/_claim.py`     | Claim capture: a source's identity and, where the caller asks for it (where a recovery bundle exists), its content |
+| `adapters/descriptor_paths/_mutation.py`  | Each claimed rename and unlink with its revalidation, and the writer exclusion held across each unlink             |
 
 ## Deletion authority
 
@@ -284,8 +286,13 @@ reaches the group (`services/prune/planning.py`), after the group's admission ch
 and the run asks again before anything irreversible (`_armed_to_mutate`, `services/prune/executor.py`), beside its
 re-check of the downloads; a group skipped there keeps its sealed bundle and reports its path. What counts as running is
 the save sync's reading ([Is the game running](save-file-sync-architecture.md#is-the-game-running)), matched by the
-shortcut's app id, so only the group's bound row can make it run. The preview does not ask: whether the game runs is a
-question about the moment of the removal, and the preview is taken before the user confirms.
+shortcut's app id, so only the group's bound row can make it run. Where no reading of Steam's running apps can be taken,
+the group's game may be running: a group with a bound row is skipped the same way at both checks, as
+`running_apps_unknown` — the reason an update's install gives the same condition — with "Tender could not read which
+games Steam is running, so this game was left as it is. Scan again to remove it."
+([#2776](https://github.com/danielcopper/romm-tender/issues/2776) D5, D7). A group with no bound row goes on whatever
+the reading, since only a bound row can make it run. The preview does not ask: whether the game runs is a question about
+the moment of the removal, and the preview is taken before the user confirms.
 
 ## Actions and frames
 
@@ -326,6 +333,15 @@ An installed game's safe root is its **system's own ROM folder** as the resolver
 that system's downloads land, and the ROM root would put them outside the bound. The preview measures, the recovery
 bundle seals and the removal consumes a claim against that same folder
 ([#2285](https://github.com/danielcopper/romm-tender/issues/2285) D1).
+
+A game in the library is bounded by its platform's folder there instead
+([`install_bounds.py`](backend-architecture.md#services-backendservices)), so a refusal of RetroDECK's folders refuses
+none of its versions, in a group beside a version in RetroDECK's folder too; the start's own refusal below still holds
+the whole run back. The planner asks for that bound for every version the group would remove, before any of the group
+moves: while the Tender folder the version lies under cannot be reached, or is not the one the settings name, the group
+is skipped with `folder_unreachable` and the folder's sentence, and while the game holds no platform folder yet — it has
+not been synced since the column was added — with `platform_folder_unknown`. Its files, saves and shortcut stay, the
+next scan offers it again, and the other groups of the run go on. A version the group keeps does not hold it back.
 
 A game installed into its emulator from a package (GLOSSARY.md → Package install) is the exception: its installed
 content is the title's folder in the emulator's drive, which lies in no ROM folder, and its safe root is the drive's

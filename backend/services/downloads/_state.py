@@ -33,7 +33,7 @@ class DownloadControl:
     the in-flight HTTP transfer when EITHER flag is set (#144).
 
     ``cancelled`` and ``paused`` differ only in the terminal handling: a cancel
-    deletes the partial ``.tmp``; a pause keeps it so the transfer can resume
+    deletes the partial file; a pause keeps it so the transfer can resume
     from where it stopped. The abort mechanism (raise to unwind the executor
     transfer) is identical.
 
@@ -77,6 +77,10 @@ class DownloadsStateBox:
     def drop_claim(self, rom_id: int) -> None:
         """Give back *rom_id*'s in-progress claim: its start ended without admitting a download."""
         self.in_progress.discard(rom_id)
+
+    def active_rom_ids(self) -> set[int]:
+        """The rom ids in progress, as a copy."""
+        return set(self.in_progress)
 
     def admit(
         self,

@@ -66,7 +66,7 @@ async def test_cancel_sync_stale_run_does_not_abort_fresh_run(harness):
         "platform_name": "N64",
         "platform_slug": "n64",
     }
-    harness.settings["enabled_platforms"] = {"1": True}
+    harness.settings["enabled_platforms"] = {"n64": True}
 
     orch = _orchestrator(harness)
     _dispatcher(harness)._wait_for_unit_complete = _ack_immediately
@@ -97,7 +97,7 @@ async def test_cancel_sync_stale_run_does_not_abort_fresh_run(harness):
     assert harness.app.services.sync_service._box.sync_state == SyncState.RUNNING
 
     # Drive run B to completion. It was never cancelled.
-    await orch._do_sync_per_unit()
+    await orch._do_sync_per_unit(preferred_region="auto")
 
     completes = _sync_complete_payloads(harness)
     assert completes, "run B must emit a terminal sync_complete"
@@ -143,7 +143,7 @@ async def test_apply_rejected_while_run_in_flight_emits_single_complete(harness)
         "platform_name": "N64",
         "platform_slug": "n64",
     }
-    harness.settings["enabled_platforms"] = {"1": True}
+    harness.settings["enabled_platforms"] = {"n64": True}
 
     orch = _orchestrator(harness)
     _dispatcher(harness)._wait_for_unit_complete = _ack_immediately
@@ -164,7 +164,7 @@ async def test_apply_rejected_while_run_in_flight_emits_single_complete(harness)
     assert box.pending_delta is not None
 
     # Drive the in-flight run — exactly one terminal sync_complete.
-    await orch._do_sync_per_unit()
+    await orch._do_sync_per_unit(preferred_region="auto")
     completes = _sync_complete_payloads(harness)
     assert len(completes) == 1
     assert harness.app.services.sync_service._box.sync_state == SyncState.IDLE
@@ -183,7 +183,7 @@ async def test_preview_cancel_after_unit_loop_returns_cancelled(harness):
         "platform_name": "N64",
         "platform_slug": "n64",
     }
-    harness.settings["enabled_platforms"] = {"1": True}
+    harness.settings["enabled_platforms"] = {"n64": True}
 
     preview = _preview(harness)
     box = harness.app.services.sync_service._box

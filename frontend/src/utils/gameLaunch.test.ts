@@ -1,14 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AnsweringSource, GameLaunch } from "../types";
 import { HostTransportError } from "../api/host";
-import {
-  entryLaunchLine,
-  launchNote,
-  launchNotes,
-  launchRefusal,
-  launchRefused,
-  startCheckFailureSentence,
-} from "./gameLaunch";
+import { entryLaunchLine, launchNotes, launchRefusal, startCheckFailureSentence } from "./gameLaunch";
 import { TimeoutError } from "./withTimeout";
 
 function launch(overrides: Partial<GameLaunch> = {}): GameLaunch {
@@ -39,13 +32,17 @@ const PS3_PKG = launch({
   install_in: ["RPCS3 Game Serial (Standalone)"],
 });
 const DREAMCAST_TRACK = launch({
-  state: "not_a_launch_file",
+  state: "not_established",
   entry: "Flycast",
   system: "dreamcast",
   platform_name: "Sega Dreamcast",
   file: "track03.bin",
   extension: ".bin",
   starts_from: [".chd", ".cue", ".gdi"],
+  statements: [
+    { reason: "format_unestablished", file: null },
+    { reason: "frontend_would_not_list", file: null },
+  ],
 });
 const NOT_THIS_EMULATOR = launch({
   state: "not_this_emulator",
@@ -81,22 +78,23 @@ describe("each verdict has its own sentence (#2195 D2)", () => {
     expect(launchRefusal(launch({ ...PS3_PKG, install_in: [] }), true)).toBe("This game has to be installed first.");
   });
 
-  it("a single Dreamcast track is not the file the platform starts from, named as the game page names it (D36)", () => {
-    expect(launchRefusal(DREAMCAST_TRACK, true)).toBe(
-      "track03.bin is not the file Sega Dreamcast starts from; it starts from .chd, .cue, .gdi.",
-    );
+  it("a single Dreamcast track refuses nothing: whether it starts is not established (#2195 D2, changed)", () => {
+    expect(launchRefusal(DREAMCAST_TRACK, true)).toBeNull();
   });
 
   it("lists an extension ES-DE spells in both cases once, as the resolver spells it first", () => {
     const dreamcast = { ...DREAMCAST_TRACK, starts_from: [".cdi", ".CDI", ".chd", ".CHD", ".Cue", ".cue", ".CUE"] };
-    expect(launchRefusal(dreamcast, true)).toBe(
-      "track03.bin is not the file Sega Dreamcast starts from; it starts from .cdi, .chd, .Cue.",
+    expect(launchNotes(dreamcast, RETRODECK)).toContain(
+      "ES-DE would not list track03.bin under this name; it lists files ending in .cdi, .chd, .Cue.",
     );
   });
 
   it("a file one emulator does not take points at the emulator choice", () => {
     expect(launchRefusal(NOT_THIS_EMULATOR, true)).toBe(
       "Mupen64Plus-Next does not start .n64; other emulators of this system do. Choose another emulator in the emulator menu.",
+    );
+    expect(launchRefusal(NOT_THIS_EMULATOR, "page")).toBe(
+      "Mupen64Plus-Next does not start .n64; other emulators of this system do. Choose another emulator.",
     );
   });
 
@@ -114,7 +112,7 @@ describe("each verdict has its own sentence (#2195 D2)", () => {
 
   it("an unestablished file says why, and lets the game start", () => {
     expect(launchRefusal(NOT_ESTABLISHED, true)).toBeNull();
-    expect(launchNote(NOT_ESTABLISHED, RETRODECK)).toBe(
+    expect(launchNotes(NOT_ESTABLISHED, RETRODECK)[0]).toBe(
       "Whether Game.sfc starts cannot be established: RetroDECK does not list the system Sega Dreamcast.",
     );
   });
@@ -123,21 +121,29 @@ describe("each verdict has its own sentence (#2195 D2)", () => {
     ["entry_unknown", "RetroDECK has no emulator named RPCS3 Directory (Standalone)"],
     ["catalogue_unread", "RetroDECK's list of emulators could not be read"],
     ["no_source", "no emulator source is installed and switched on"],
-    [null, "RetroDECK gave no answer"],
   ] as const)("an unestablished verdict for %s names the source as the user knows it (D36)", (reason, words) => {
-    expect(launchNote(launch({ state: "not_established", reason }), RETRODECK)).toBe(
+    expect(launchNotes(launch({ state: "not_established", reason }), RETRODECK)[0]).toBe(
       `Whether Game.ps3 starts cannot be established: ${words}.`,
     );
   });
 
+  it("an unestablished verdict the backend states no reason for says no more than that", () => {
+    expect(launchNotes(launch({ state: "not_established", reason: null }), RETRODECK)[0]).toBe(
+      "Whether Game.ps3 starts cannot be established.",
+    );
+    expect(entryLaunchLine(launch({ state: "not_established", reason: null }), RETRODECK)).toBe(
+      "whether it starts cannot be established",
+    );
+  });
+
   it("names the source that answered, whichever it is", () => {
-    expect(launchNote(launch({ state: "not_established", reason: "catalogue_unread" }), EMUDECK)).toBe(
+    expect(launchNotes(launch({ state: "not_established", reason: "catalogue_unread" }), EMUDECK)[0]).toBe(
       "Whether Game.ps3 starts cannot be established: EmuDeck's list of emulators could not be read.",
     );
   });
 
   it("with no source named, says the emulator source", () => {
-    expect(launchNote(NOT_ESTABLISHED, null)).toBe(
+    expect(launchNotes(NOT_ESTABLISHED, null)[0]).toBe(
       "Whether Game.sfc starts cannot be established: the emulator source does not list the system Sega Dreamcast.",
     );
   });
@@ -145,14 +151,14 @@ describe("each verdict has its own sentence (#2195 D2)", () => {
   it("an archive whose contents were not read starts, and says so", () => {
     const archive = launch({ entry: "DeSmuME", file: "Game.zip", extension: ".zip", contents_unread: true });
     expect(launchRefusal(archive, true)).toBeNull();
-    expect(launchNote(archive, RETRODECK)).toBe(
+    expect(launchNotes(archive, RETRODECK)[0]).toBe(
       "What is inside Game.zip was not read, so whether DeSmuME finds a game in it cannot be established.",
     );
   });
 
   it("a file that starts says nothing", () => {
     expect(launchRefusal(launch(), true)).toBeNull();
-    expect(launchNote(launch(), RETRODECK)).toBeNull();
+    expect(launchNotes(launch(), RETRODECK)[0]).toBeUndefined();
   });
 
   it("a format the entry was not established to read is said under Play, and lets the game start (#2195 D41)", () => {
@@ -163,21 +169,14 @@ describe("each verdict has its own sentence (#2195 D2)", () => {
       format_unestablished: true,
     });
     expect(launchRefusal(answer, true)).toBeNull();
-    expect(launchNote(answer, RETRODECK)).toBe(
+    expect(launchNotes(answer, RETRODECK)[0]).toBe(
       "Whether RPCS3 Shortcut (Standalone) reads .iso files is not established.",
     );
   });
 
   it("nothing asked says nothing", () => {
     expect(launchRefusal(null, true)).toBeNull();
-    expect(launchNote(null, RETRODECK)).toBeNull();
-  });
-});
-
-describe("launchRefused", () => {
-  it("refuses exactly the three verdicts that refuse a start", () => {
-    expect([PS3_PKG, DREAMCAST_TRACK, NOT_THIS_EMULATOR].map(launchRefused)).toEqual([true, true, true]);
-    expect([launch(), NOT_ESTABLISHED, null].map(launchRefused)).toEqual([false, false, false]);
+    expect(launchNotes(null, RETRODECK)[0]).toBeUndefined();
   });
 });
 
@@ -187,7 +186,7 @@ describe("entryLaunchLine — the emulator menu's line per entry (#2195 D22, D29
     [launch({ format_unestablished: true }), "whether it reads .ps3 is not established"],
     [launch({ file: "Game.zip", contents_unread: true }), "what is inside Game.zip was not read"],
     [PS3_PKG, "cannot start it: the game has to be installed first"],
-    [DREAMCAST_TRACK, "Sega Dreamcast does not start from .bin"],
+    [DREAMCAST_TRACK, "whether it reads .bin is not established +1 more"],
     [NOT_THIS_EMULATOR, "cannot start .n64 files"],
     [NOT_ESTABLISHED, "whether it starts cannot be established: RetroDECK does not list the system Sega Dreamcast"],
   ])("words %o as %s", (verdict, words) => {
@@ -232,10 +231,9 @@ describe("the resolver's own reasons (#2195 D21, D40)", () => {
     ],
   ] as const)("a refusal for %s refuses the start and names the reason", (reason, sentence, line) => {
     const answer = refused(reason);
-    expect(launchRefused(answer)).toBe(true);
     expect(launchRefusal(answer, true)).toBe(sentence);
     expect(entryLaunchLine(answer, RETRODECK)).toBe(line);
-    expect(launchNote(answer, RETRODECK)).toBeNull();
+    expect(launchNotes(answer, RETRODECK)[0]).toBeUndefined();
   });
 
   it("names the one entry the resolver says starts it, pointing at the emulator menu", () => {
@@ -247,6 +245,12 @@ describe("the resolver's own reasons (#2195 D21, D40)", () => {
   it("names every entry the resolver says starts it", () => {
     expect(launchRefusal(refused("takes_no_folder", { other_entries: [DIRECTORY, ISO] }), true)).toBe(
       "RPCS3 Shortcut (Standalone) cannot start a game installed as a folder. RPCS3 Directory (Standalone) or RPCS3 ISO (Standalone) can — choose one in the emulator menu.",
+    );
+    expect(launchRefusal(refused("takes_no_folder", { other_entries: [DIRECTORY] }), "page")).toBe(
+      "RPCS3 Shortcut (Standalone) cannot start a game installed as a folder. RPCS3 Directory (Standalone) can — choose it.",
+    );
+    expect(launchRefusal(refused("takes_no_folder", { other_entries: [DIRECTORY, ISO] }), "page")).toBe(
+      "RPCS3 Shortcut (Standalone) cannot start a game installed as a folder. RPCS3 Directory (Standalone) or RPCS3 ISO (Standalone) can — choose one.",
     );
   });
 
@@ -289,9 +293,8 @@ describe("the resolver's own reasons (#2195 D21, D40)", () => {
     ["version_dependent", "whether it reads .ps3 depends on the emulator's version"],
   ] as const)("a file that starts says what its reading stopped short of: %s", (reason, why) => {
     const answer = stoppedShort(reason);
-    expect(launchRefused(answer)).toBe(false);
     expect(launchRefusal(answer, true)).toBeNull();
-    expect(launchNote(answer, RETRODECK)).toBe(
+    expect(launchNotes(answer, RETRODECK)[0]).toBe(
       `Whether RPCS3 Directory (Standalone) starts this game cannot be established: ${why}.`,
     );
     expect(entryLaunchLine(answer, RETRODECK)).toBe(`whether it starts the game is not established: ${why}`);
@@ -299,7 +302,7 @@ describe("the resolver's own reasons (#2195 D21, D40)", () => {
 
   it("a refusal's reason on a file that starts is no note", () => {
     const answer = stoppedShort("takes_no_folder");
-    expect(launchNote(answer, RETRODECK)).toBeNull();
+    expect(launchNotes(answer, RETRODECK)[0]).toBeUndefined();
     expect(entryLaunchLine(answer, RETRODECK)).toBe("can start it");
   });
 });
@@ -325,10 +328,9 @@ describe("what a disc file opens, as the resolver read it (#2698 D5, D7)", () =>
     ["playlist_refused", "it starts no game from a playlist"],
   ] as const)("a stop on %s turns Play off and names the file it stops on", (reason, why) => {
     const answer = disc({ state: "not_this_emulator", reason });
-    expect(launchRefused(answer)).toBe(true);
     expect(launchRefusal(answer, true)).toBe(`Beetle PSX cannot start Game.cue: ${why}.`);
     expect(entryLaunchLine(answer, RETRODECK)).toBe(why);
-    expect(launchNote(answer, RETRODECK)).toBeNull();
+    expect(launchNotes(answer, RETRODECK)[0]).toBeUndefined();
   });
 
   it("names the entries that do start it after the reason", () => {
@@ -352,9 +354,8 @@ describe("what a disc file opens, as the resolver read it (#2698 D5, D7)", () =>
     "a file the start goes on without (%s) keeps Play on, startable, never not established",
     (reason, why) => {
       const answer = disc({ state: "starts", reason });
-      expect(launchRefused(answer)).toBe(false);
       expect(launchRefusal(answer, true)).toBeNull();
-      expect(launchNote(answer, RETRODECK)).toBe(
+      expect(launchNotes(answer, RETRODECK)[0]).toBe(
         `Beetle PSX can start this game, but goes on without Game (Track 2).bin: ${why}.`,
       );
       expect(entryLaunchLine(answer, RETRODECK)).toBe(`can start it, without Game (Track 2).bin: ${why}`);
@@ -378,8 +379,9 @@ describe("what a disc file opens, as the resolver read it (#2698 D5, D7)", () =>
     ],
   ] as const)("what the reading could not establish (%s) keeps Play on and says so", (reason, why) => {
     const answer = disc({ state: "starts", reason });
-    expect(launchRefused(answer)).toBe(false);
-    expect(launchNote(answer, RETRODECK)).toBe(`Whether Beetle PSX starts this game cannot be established: ${why}.`);
+    expect(launchNotes(answer, RETRODECK)[0]).toBe(
+      `Whether Beetle PSX starts this game cannot be established: ${why}.`,
+    );
     expect(entryLaunchLine(answer, RETRODECK)).toBe(`whether it starts the game is not established: ${why}`);
   });
 
@@ -391,8 +393,7 @@ describe("what a disc file opens, as the resolver read it (#2698 D5, D7)", () =>
       file: "Game.m3u",
       reason_file: "Game.m3u",
     });
-    expect(launchRefused(answer)).toBe(false);
-    expect(launchNote(answer, RETRODECK)).toBe(
+    expect(launchNotes(answer, RETRODECK)[0]).toBe(
       "Genesis Plus GX can start this game, but does not read every disc Game.m3u lists.",
     );
     expect(entryLaunchLine(answer, RETRODECK)).toBe("can start it, but does not read every disc Game.m3u lists");
@@ -406,14 +407,13 @@ describe("what a disc file opens, as the resolver read it (#2698 D5, D7)", () =>
       reason: "path_too_long_unchecked",
       reason_file: "Game.cue",
     });
-    expect(launchRefused(answer)).toBe(false);
-    expect(launchNote(answer, RETRODECK)).toBe(
+    expect(launchNotes(answer, RETRODECK)[0]).toBe(
       "Whether Genesis Plus GX starts this game cannot be established: the path of Game.cue is too long for it to read in full, and what it does then was not checked.",
     );
   });
 
   it("a stop is no note on a file that starts, and a file the start goes on without is no refusal", () => {
-    expect(launchNote(disc({ state: "starts", reason: "playlist_refused" }), RETRODECK)).toBeNull();
+    expect(launchNotes(disc({ state: "starts", reason: "playlist_refused" }), RETRODECK)[0]).toBeUndefined();
     expect(launchRefusal(disc({ state: "not_this_emulator", reason: "goes_on_file_missing" }), true)).toBe(
       "Beetle PSX does not start .cue.",
     );
@@ -452,7 +452,6 @@ describe("every statement the resolver makes, each in its own words (#2698 D8)",
       "Whether SwanStation starts this game cannot be established: how it opens Disc 3.chd was not checked.",
       "SwanStation can start this game, but goes on without Disc 2.cue: it is missing.",
     ]);
-    expect(launchRefused(answer)).toBe(false);
   });
 
   it("the menu shows the first statement and how many more there are", () => {
@@ -580,6 +579,18 @@ describe("startCheckFailureSentence — what went wrong with the page's check (#
   ])("words %o", (error, words) => {
     expect(startCheckFailureSentence(error)).toBe(`Tender could not check whether this game can start: ${words}.`);
   });
+
+  it("answers a stranded panel with the panel's own sentence (#2776 D9)", () => {
+    const stranded = new HostTransportError("stranded_panel", "Tender was restarted — restart Steam to use it again.");
+
+    expect(startCheckFailureSentence(stranded)).toBe("Tender was restarted — restart Steam to use it again.");
+  });
+
+  it("names no cause for a transport failure that is no lost connection (#2776 D9)", () => {
+    const raised = new HostTransportError("backend_exception", "KeyError: 'rom'");
+
+    expect(startCheckFailureSentence(raised)).toBe("Tender could not check whether this game can start.");
+  });
 });
 
 describe("entryLaunchLine for an entry Tender cannot start (#2195 D42)", () => {
@@ -595,5 +606,158 @@ describe("entryLaunchLine for an entry Tender cannot start (#2195 D42)", () => {
     expect(entryLaunchLine(launch({ state: "not_this_emulator", reason: "takes_no_folder" }), RETRODECK, false)).toBe(
       "cannot start a game installed as a folder",
     );
+  });
+});
+
+describe("a launch the resolver could not establish (#2195 D2, D40, D41 changed)", () => {
+  const UNESTABLISHED = launch({
+    state: "not_established",
+    entry: "Genesis Plus GX",
+    file: "Game.cue",
+    extension: ".cue",
+    starts_from: [".chd", ".cue"],
+    statements: [
+      { reason: "path_too_long_unchecked", file: "Game.cue" },
+      { reason: "goes_on_file_missing", file: "Track 02.bin" },
+      { reason: "playlist_discs_past_limit", file: "Game.m3u" },
+      { reason: "format_unestablished", file: null },
+      { reason: "folder_route_unread", file: null },
+    ],
+  });
+
+  it("keeps Play on", () => {
+    expect(launchRefusal(UNESTABLISHED, true)).toBeNull();
+  });
+
+  it("names each thing that could not be established, one note each", () => {
+    expect(launchNotes(UNESTABLISHED, RETRODECK)).toEqual([
+      "Whether Genesis Plus GX starts this game cannot be established: the path of Game.cue is too long for it to read in full, and what it does then was not checked.",
+      "Whether Genesis Plus GX starts this game cannot be established; it would go on without Track 02.bin: it is missing.",
+      "Whether Genesis Plus GX starts this game cannot be established; it does not read every disc Game.m3u lists.",
+      "Whether Genesis Plus GX reads .cue files is not established.",
+      "Whether Genesis Plus GX starts this game cannot be established: how Genesis Plus GX takes a game installed as a folder was not checked.",
+    ]);
+  });
+
+  it("nowhere says the game can start", () => {
+    const said = [...launchNotes(UNESTABLISHED, RETRODECK), entryLaunchLine(UNESTABLISHED, RETRODECK) ?? ""];
+
+    expect(said.join(" ")).not.toMatch(/can start/);
+  });
+
+  it("names the file a goes-on statement is about without saying the game starts", () => {
+    expect(launchNotes(UNESTABLISHED, RETRODECK)[1]).toContain("Track 02.bin");
+  });
+
+  it("falls back to the reason where it states nothing Tender words", () => {
+    expect(launchNotes(launch({ state: "not_established", reason: "system_unknown" }), RETRODECK)).toEqual([
+      "Whether Game.ps3 starts cannot be established: RetroDECK does not list the system PlayStation 3.",
+    ]);
+  });
+
+  it("says several systems answer where the resolver names none", () => {
+    const several = launch({
+      state: "not_established",
+      reason: "systems_several",
+      platform_name: "Sega Master System",
+    });
+
+    expect(launchNotes(several, RETRODECK)).toEqual([
+      "Whether RPCS3 Directory (Standalone) starts this game cannot be established: RetroDECK has several systems for Sega Master System and names none of them.",
+    ]);
+  });
+});
+
+describe("a name the frontend would not list the file under (#2195 D2)", () => {
+  const UNLISTED = launch({
+    file: "Game.GBA",
+    extension: ".GBA",
+    starts_from: [".gba"],
+    statements: [{ reason: "frontend_would_not_list", file: null }],
+  });
+
+  it("is a note beside a start, which it does not refuse", () => {
+    expect(launchNotes(UNLISTED, RETRODECK)).toEqual([
+      "ES-DE would not list Game.GBA under this name; it lists files ending in .gba.",
+    ]);
+  });
+
+  it("is the emulator menu's line too", () => {
+    expect(entryLaunchLine(UNLISTED, RETRODECK)).toBe("ES-DE would not list Game.GBA under this name");
+  });
+});
+
+describe("a folder holding files the entry takes as games of their own", () => {
+  it("names those files", () => {
+    const holds = launch({ statements: [{ reason: "folder_holds_games", file: "Game.iso, Other.iso" }] });
+
+    expect(launchNotes(holds, RETRODECK)).toEqual([
+      "Game.ps3 holds files RPCS3 Directory (Standalone) would take as games of their own: Game.iso, Other.iso.",
+    ]);
+    expect(entryLaunchLine(holds, RETRODECK)).toBe("the folder holds games of their own: Game.iso, Other.iso");
+  });
+});
+
+describe("a verdict not established always says so first (#2195 D2, D40)", () => {
+  // The shapes of the recorded machines a-file-the-core-does-not-claim-and-the-list-leaves-out-is-attempted,
+  // ppsspp-a-folder-that-cannot-be-listed-is-not-established and a-path-the-sandbox-cannot-be-told-about-is-not-established.
+  const UNCLAIMED = launch({
+    state: "not_established",
+    entry: "Gambatte",
+    file: "Game.txt",
+    extension: ".txt",
+    starts_from: [".gb", ".gbc", ".sgb", ".zip"],
+    statements: [
+      { reason: "format_unclaimed", file: null },
+      { reason: "frontend_would_not_list", file: null },
+    ],
+  });
+  const UNLISTED_FOLDER = launch({
+    state: "not_established",
+    entry: "PPSSPP (Standalone)",
+    file: "Game",
+    extension: ".",
+    starts_from: [".iso", ".cso"],
+    statements: [
+      { reason: "sandbox_path_unestablished", file: null },
+      { reason: "frontend_would_not_list", file: null },
+    ],
+  });
+  const UNSEEN = launch({
+    state: "not_established",
+    entry: "Gambatte",
+    file: "Game.sgb",
+    statements: [{ reason: "sandbox_path_unestablished", file: null }],
+  });
+
+  it("leads with the verdict before the notes on an extension the core does not list", () => {
+    const notes = launchNotes(UNCLAIMED, RETRODECK);
+
+    expect(notes).toHaveLength(3);
+    expect(notes[0]).toBe("Whether Game.txt starts cannot be established.");
+    expect(notes[1]).toBe(
+      "Gambatte does not list .txt among the files it takes, but would be handed the file all the same.",
+    );
+    expect(notes[2]).toMatch(/^ES-DE would not list /);
+  });
+
+  it("says what the sandbox leaves open first, then the frontend's note", () => {
+    expect(launchNotes(UNLISTED_FOLDER, RETRODECK)).toEqual([
+      "Whether PPSSPP (Standalone) can reach Game inside RetroDECK's sandbox could not be established.",
+      expect.stringMatching(/^ES-DE would not list Game /),
+    ]);
+  });
+
+  it("says the sandbox sentence alone where it is the only thing to say", () => {
+    expect(launchNotes(UNSEEN, RETRODECK)).toEqual([
+      "Whether Gambatte can reach Game.sgb inside RetroDECK's sandbox could not be established.",
+    ]);
+    expect(entryLaunchLine(UNSEEN, RETRODECK)).toBe("whether it can reach the file in the sandbox is not established");
+  });
+
+  it("leads the emulator menu's line too, counting the notes", () => {
+    const line = entryLaunchLine(UNCLAIMED, RETRODECK) ?? "";
+
+    expect(line).toMatch(/^whether it starts cannot be established \+2 more$/);
   });
 });

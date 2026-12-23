@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import threading
 from typing import Any
@@ -10,10 +11,12 @@ from typing import Any
 import pytest
 from _factories import (
     _make_conflict_rules,
+    _make_install_bounds,
     _make_prune_conflicts,
     _record_operations_at_lease,
     _refused_by_conflict_rule,
 )
+from fakes.fake_retrodeck_folders import FakeRetroDeckFolders
 from fakes.fake_romm_api import FakeRommApi
 from fakes.fake_unit_of_work import FakeUnitOfWork, FakeUnitOfWorkFactory
 from fakes.system_time import FakeClock
@@ -24,7 +27,7 @@ from domain.artwork_slot_handover import ArtworkSlotHandover
 from domain.artwork_slot_outcome import ArtworkSlotOutcome
 from domain.rom import Rom
 from domain.rom_file import NoFileOnRomm
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 from lib.errors import (
     NamedRefused,
     Refused,
@@ -116,15 +119,20 @@ def _seed_rom(
     )
 
 
-def _seed_install(uow: FakeUnitOfWork, rom_id: int) -> None:
+def _seed_install(
+    uow: FakeUnitOfWork, rom_id: int, origin: InstallOrigin = InstallOrigin.DOWNLOADED, *, folder: str | None = None
+) -> None:
+    place = "/roms" if folder is None else f"{folder}/roms"
     uow.rom_installs.save(
         RomInstall(
             rom_id=rom_id,
-            file_path=f"/roms/snes/game_{rom_id}.sfc",
+            file_path=f"{place}/snes/game_{rom_id}.sfc",
             rom_dir=None,
             platform_slug="snes",
             system="snes",
             installed_at="2026-01-01T00:00:00Z",
+            origin=origin,
+            folder=folder,
         )
     )
 
@@ -172,6 +180,12 @@ def prune_conflicts():
 
 
 @pytest.fixture
+def unreachable() -> dict[str, Refused]:
+    """The Tender folders a test makes unreachable, each with the refusal a change under it waits with."""
+    return {}
+
+
+@pytest.fixture
 def service(
     event_loop,
     uow_factory,
@@ -180,6 +194,7 @@ def service(
     reachability_probe,
     active_downloads,
     prune_conflicts,
+    unreachable,
 ) -> VersionSwitchService:
     return VersionSwitchService(
         config=VersionSwitchServiceConfig(
@@ -191,6 +206,7 @@ def service(
             drift_probe=drift_probe,
             reachability_probe=reachability_probe,
             active_downloads=active_downloads,
+            install_bounds=_make_install_bounds(FakeRetroDeckFolders(), uow_factory, unreachable=unreachable),
             conflict_rules=_make_conflict_rules(prune_conflicts=prune_conflicts),
         ),
     )
@@ -1110,21 +1126,23 @@ class TestSwitchVersion:
         with uow as u:
             assert u.roms.get(2).shortcut_applied is False
 
-    def test_t3_switch_back_to_installed_answers_it_installed(self, event_loop, service, uow):
+    @pytest.mark.parametrize("origin", list(InstallOrigin))
+    def test_t3_switch_back_to_installed_answers_it_installed(self, event_loop, service, uow, origin):
         # Switching onto a still-downloaded version answers it installed.
         _seed_rom(uow, rom_id=1, app_id=_APP_ID)
         _seed_rom(uow, rom_id=2, app_id=None)
-        _seed_install(uow, 2)
+        _seed_install(uow, 2, origin)
 
         result = _run(event_loop, service.switch_version(_APP_ID, 2, False))
         _assert_success(result, rom_id=2, installed=True)
 
+    @pytest.mark.parametrize("origin", list(InstallOrigin))
     def test_t4_unsynced_saves_online_soft_blocks(
-        self, event_loop, service, uow, romm, drift_probe, reachability_probe
+        self, event_loop, service, uow, romm, drift_probe, reachability_probe, origin
     ):
         _seed_rom(uow, rom_id=1, app_id=_APP_ID, fs_name="Game (USA).sfc")
         _seed_rom(uow, rom_id=2, app_id=None)
-        _seed_install(uow, 1)
+        _seed_install(uow, 1, origin)
         drift_probe.drifted = True
         reachability_probe.online = True
 
@@ -1428,10 +1446,26 @@ class TestSwitchVersion:
             assert persisted.shortcut_app_id == _APP_ID
             assert persisted.regions == ("Japan",)
             assert persisted.sibling_group_key == "igdb:100:57"
-            # The server-reported size rides the switch persist (#1395) so a
-            # server-only sibling shows its download size without a resync.
-            assert persisted.fs_size_bytes == 4_194_304
             assert u.roms.get(1).shortcut_app_id is None
+
+    def test_a_server_only_target_is_persisted_without_the_size_of_the_whole_game(self, event_loop, service, uow, romm):
+        _seed_rom(uow, rom_id=1, app_id=_APP_ID, group_key=_GROUP)
+        romm.roms[3] = {
+            "id": 3,
+            "name": "Game (Japan)",
+            "fs_name": "Game (Japan).sfc",
+            "platform_id": 57,
+            "platform_slug": "snes",
+            "fs_size_bytes": 4_194_304,
+            "sibling_roms": [{"id": 1}],
+        }
+
+        _assert_success(_run(event_loop, service.switch_version(_APP_ID, 3, False)), rom_id=3, installed=False)
+
+        with uow as u:
+            persisted = u.roms.get(3)
+        assert persisted is not None
+        assert 4_194_304 not in dataclasses.astuple(persisted)
 
     def test_vanished_bound_id_can_recover_to_live_local_target(self, event_loop, service, uow, romm):
         _seed_rom(uow, rom_id=1, app_id=_APP_ID)
@@ -1732,3 +1766,51 @@ class TestAServerOnlyTargetKeepsItsPlatformFolder:
 
         with uow as u:
             assert u.roms.get(3).platform_fs_slug == "snes-hacks"
+
+
+_TENDER = "/run/media/deck/SD/Tender"
+_UNREACHABLE = Refused(
+    "folder_unreachable",
+    f"Tender's folder at {_TENDER} cannot be reached: the drive is not connected.",
+    folder=_TENDER,
+    state="drive_not_mounted",
+)
+
+
+class TestWhileTheLibraryCannotBeReached:
+    @pytest.mark.parametrize("installed", [1, 2], ids=["leaving-a-version-in-it", "switching-to-a-version-in-it"])
+    def test_a_switch_waits_with_the_reason(self, event_loop, service, uow, romm, drift_probe, unreachable, installed):
+        unreachable[_TENDER] = _UNREACHABLE
+        _seed_rom(uow, rom_id=1, app_id=_APP_ID)
+        _seed_rom(uow, rom_id=2, app_id=None)
+        _seed_install(uow, installed, folder=_TENDER)
+
+        refused = _refusal(event_loop, service.switch_version(_APP_ID, 2, False))
+
+        assert refused is _UNREACHABLE
+        assert drift_probe.calls == []
+        assert _romm_call_ids(romm, "get_rom_once") == []
+        with uow as u:
+            assert u.roms.get(1).shortcut_app_id == _APP_ID
+            assert u.roms.get(2).shortcut_app_id is None
+
+    def test_a_switch_between_versions_in_retrodecks_folder_goes_on(self, event_loop, service, uow, unreachable):
+        unreachable[_TENDER] = _UNREACHABLE
+        _seed_rom(uow, rom_id=1, app_id=_APP_ID)
+        _seed_rom(uow, rom_id=2, app_id=None)
+        _seed_install(uow, 1)
+
+        result = _run(event_loop, service.switch_version(_APP_ID, 2, False))
+
+        _assert_success(result, rom_id=2, installed=False)
+
+    def test_a_switch_from_a_version_in_a_library_that_can_be_reached_goes_on_with_no_platform_folder_yet(
+        self, event_loop, service, uow
+    ):
+        _seed_rom(uow, rom_id=1, app_id=_APP_ID)
+        _seed_rom(uow, rom_id=2, app_id=None)
+        _seed_install(uow, 1, folder=_TENDER)
+
+        result = _run(event_loop, service.switch_version(_APP_ID, 2, False))
+
+        _assert_success(result, rom_id=2, installed=False)

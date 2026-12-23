@@ -294,8 +294,8 @@ that will not happen for `pcsx2/bios`, which RetroDECK links onto the BIOS folde
 
 The **Platforms** tab of the **Library** page holds everything about one system: its sync toggle, the **active emulator
 core**, the BIOS files that core needs, and the two ways to take the platform back out of Steam. The list on the left
-holds every platform your RomM server reports with at least one ROM, in two groups — **Synced** above **Available** —
-and the row you focus is the one the right-hand pane describes.
+holds every platform your RomM server reports with at least one ROM, or whose count it does not give, in two groups —
+**Synced** above **Available** — and the row you focus is the one the right-hand pane describes.
 
 1. From the main QAM page, tap **Library**, then move to the **Platforms** tab with L1/R1
 2. Each row is a coloured dot, the platform's name and the sync toggle. The dot is the BIOS state at a glance — green
@@ -315,10 +315,11 @@ and the row you focus is the one the right-hand pane describes.
    chose an emulator for the system inside ES-DE, that choice ("Gearsystem chosen in ES-DE", with the source named when
    more than one is switched on), then how many versions it has on RomM and how many versions are in Steam ("12 versions
    on RomM · 9 versions in Steam"; every version of a game that shares one shortcut counts, so this can be more than the
-   shortcuts the Remove button names). The name is in red where the platform's games cannot start with it — it is not
-   installed — and the sentence below says why. If it reads **no default** in red, whether the emulator RetroDECK ships
-   as its default is installed could not be established, so nothing is the default until you pick one; the sentence
-   below says so. If it reads **no emulator** in red, RetroDECK has none for this platform at all
+   shortcuts the Remove button names; the count on RomM is left out where RomM did not send one). The name is in red
+   where the platform's games cannot start with it — it is not installed — and the sentence below says why. If it reads
+   **no default** in red, whether the emulator RetroDECK ships as its default is installed could not be established, so
+   nothing is the default until you pick one; the sentence below says so. If it reads **no emulator** in red, RetroDECK
+   has none for this platform at all
 6. The **chip button** at the right of the name opens a menu of the platform's emulators — the same button, in the same
    two colours, as the one on a game's page. It is always there: it opens the menu whenever there is more than one
    emulator to choose between — also before the platform's first sync, so you can pick before its games reach Steam —
@@ -326,13 +327,14 @@ and the row you focus is the one the right-hand pane describes.
    nothing to choose — no emulator for the platform, or an emulator list that could not be established (no emulator
    source found, every source switched off, a broken ES-DE systems file, a RetroDECK that has not been set up yet, a
    list that cannot be read yet, or not established for another reason) — a line under the header says so as well, since
-   a tooltip needs a mouse. A platform your emulator source has no system for says **"_Source_ has no system for
-   _platform_, so Tender cannot download its games."**, and one whose only systems are switched off there says **"System
-   _system_ is switched off in _source_."**, naming the source that answers — see
+   a tooltip needs a mouse. A platform with no system to use in your emulator source says which case holds — Tender
+   cannot match it to a system yet, its slug and folder in RomM point to different systems, the source has no system for
+   it, the source has one that is not set up on this machine, none of its systems is switched on and one is switched
+   off, or several systems fit it and Tender picks none — naming the source that answers; the sentences are in
    [Managing Games](managing-games.md#downloading-roms). Where Tender has not learned a platform's system yet and RomM
    cannot be reached to tell it, the line, a game's BIOS tab and its emulator menu say **"RomM cannot be reached, so
    Tender does not know this platform's system yet."**; where RomM answers but does not give it — a failed sign-in, say
-   — they say **"RomM did not give this platform's ids, so Tender does not know its system yet."**
+   — they say **"RomM did not give its list of platforms, so Tender does not know this platform's system yet."**
 7. **BIOS files** states how many required files are ready (e.g. "1 / 2 required") when the system needs any, and
    otherwise names the emulator and says it marks none of its BIOS files as required. Under that heading is the same
    sentence the game page shows, with your RomM library's own inventory behind it (e.g. "(3/5 RomM library files)").
@@ -475,13 +477,35 @@ Some places are left alone for a reason the row names:
   emulator source it is read in, RetroDECK or another. While that source's settings cannot be read, the places under its
   folders are only guesses, and Tender writes nothing into a guess; where Tender could not ask the source for its
   folders at all, it places nothing anywhere for it. Places read from the settings are used as usual.
+- _Tender's copy is recorded under /run/media/deck/SD/Tender, which the settings do not name as Tender's folder, so
+  Tender links nothing here._ — the file that would be linked there lies in Tender's firmware store under another Tender
+  folder than **Settings › Tender folder** names; see [Deleting BIOS files](#deleting-bios-files) for what else Tender
+  leaves alone for it.
 - _Could not place a link at …: …_ — placing the link failed, and the reason follows. It is said by the latest attempt
   on the page and is gone once you leave it.
 
-Where the emulator the platform launches with is one Tender's emulator knowledge does not cover yet, or no emulator
-source is set up for the platform, a download lands in the store only, and one sentence above the table says so:
-_Ryubing is not supported yet. Downloads are kept in Tender's firmware store and linked once it is._, or _No emulator
-source is set up for PC-98. Downloads are kept in Tender's firmware store and linked once one is._
+Where the emulator the platform launches with is one Tender's emulator knowledge does not cover yet, no emulator source
+is set up for the platform, or the emulator source has no one system for it, a download lands in the store only, and one
+sentence above the table says so: _Ryubing is not supported yet. Downloads are kept in Tender's firmware store and
+linked once it is._, or _No emulator source is set up for PC-98. Downloads are kept in Tender's firmware store and
+linked once one is._ Where the source has no one system for the platform, the sentence says which case holds, then when
+the files are linked:
+
+- _RetroDECK has no system for PC-98. Downloads are kept in Tender's firmware store and linked once it has one._
+- _Tender cannot match PC-98 to a system yet. Downloads are kept in Tender's firmware store and linked once it can._
+- _RomM's slug "_slug_" and folder "_folder_" point to different systems. Downloads are kept in Tender's firmware store
+  and linked once they agree._
+- _RetroDECK has a system for Nintendo 64 (n64), but it is not set up on this machine. Downloads are kept in Tender's
+  firmware store and linked once it is._
+- _System xbox360 is switched off in RetroDECK. Downloads are kept in Tender's firmware store and linked once it is
+  switched on._
+- _RetroDECK has several systems for Master System (mark3, mastersystem). Downloads are kept in Tender's firmware store
+  and linked into none of them._ — a link lands in one system's place, so none is placed.
+
+Where every emulator source is switched off, the sentence is _Every emulator source is switched off in Settings ›
+Emulator sources. Downloads are kept in Tender's firmware store and linked once a source is switched on._ Where Tender
+could not ask the emulator source — RomM could not be reached for the platform's system, say — the sentence says why,
+then _Downloads are kept in Tender's firmware store and linked once the platform's system is known._
 
 BIOS files Tender downloaded straight into RetroDECK's BIOS folder before the firmware store existed stay where they
 are, and their **Delete** still removes them there — only inside the BIOS folder RetroDECK names now (see _Deleting BIOS
@@ -514,16 +538,17 @@ You can remove BIOS files from a platform's pane in **Library › Platforms**, o
 games, one at a time or all at once. Both only ever remove what Tender downloaded; because deletion is local, both work
 with your RomM server offline.
 
-The **Delete downloads** button under **For all of _platform_** takes every BIOS file Tender downloaded for the
-platform, and its label shows how many (e.g. "Delete downloads (3)"). Its confirmation reads _Delete Tender's BIOS
-downloads for Saturn?_ — _Tender removes every BIOS file it downloaded for Saturn and every link to them. Files you
-placed yourself stay._ It is always there and greys out when there is nothing to remove.
+The **Delete downloads** button under **For all of _platform_** takes every BIOS file Tender downloaded for the platform
+but one kept under another Tender folder (see below), and its label shows how many (e.g. "Delete downloads (3)"). Its
+confirmation reads _Delete Tender's BIOS downloads for Saturn?_ — _Tender removes every BIOS file it downloaded for
+Saturn and every link to them. Files you placed yourself stay._ It is always there and greys out when there is nothing
+to remove.
 
-Each row also carries its own **Delete** where Tender downloaded that row's file for this platform, whichever emulator
-is chosen; each file of a folder the emulator reads (PS2's `pcsx2/bios`) has its own. Its confirmation reads _Delete
-saturn_bios.bin?_ — _Tender removes it from its firmware store and every link to it. Files you placed yourself stay._ A
-file Saturn's Kronos and YabaSanshiro both want lies once in the store with a link at each emulator's place, and one
-**Delete** removes the file and both links.
+Each row also carries its own **Delete** where Tender downloaded that row's file for this platform, but for a file kept
+under another Tender folder (see below), whichever emulator is chosen; each file of a folder the emulator reads (PS2's
+`pcsx2/bios`) has its own. Its confirmation reads _Delete saturn_bios.bin?_ — _Tender removes its own copy of this file
+and every link to it. Files you placed yourself stay._ A file Saturn's Kronos and YabaSanshiro both want lies once in
+the store with a link at each emulator's place, and one **Delete** removes the file and both links.
 
 1. In **Library › Platforms**, pick the platform whose BIOS files you want to remove — or open the **BIOS** tab of one
    of its games
@@ -531,11 +556,12 @@ file Saturn's Kronos and YabaSanshiro both want lies once in the store with a li
 3. Confirm the action in the dialog that appears — every one of them asks first
 
 Once confirmed, Tender removes the files and reports the result. Where a file cannot be removed, the line under the
-section says so and the list re-reads itself: the rows that still offer **Delete** are the files that stayed. A link
-under RetroDECK's folder while RetroDECK's settings cannot be read stays where it is, and the line under the section
-says so, once per folder: _Left a link in /home/deck/retrodeck/bios: RetroDECK's settings could not be read. Tender
-removes it once they can be read._ Tender removes it the next time it brings its links up to date with the settings
-read. Games that need the files you deleted won't launch until you download them again with **Download all** or
+section says so and the list re-reads itself: the rows that still offer **Delete** are the files that stayed, but for a
+file kept under another Tender folder (see below), which the line names instead, or counts where it left more than one.
+A link under RetroDECK's folder while RetroDECK's settings cannot be read stays where it is, and the line under the
+section says so, once per folder: _Left a link in /home/deck/retrodeck/bios: RetroDECK's settings could not be read.
+Tender removes it once they can be read._ Tender removes it the next time it brings its links up to date with the
+settings read. Games that need the files you deleted won't launch until you download them again with **Download all** or
 **Download required for _emulator_**.
 
 A file an older version of Tender downloaded straight into RetroDECK's BIOS folder is removed only inside the BIOS
@@ -551,6 +577,21 @@ folder RetroDECK names now, and Tender says why where it leaves one:
   it. Delete it yourself if you no longer need it._ — Tender forgets the file and offers no **Delete** for it again.
 
 A file that is already gone is forgotten without a word.
+
+A file Tender keeps in its firmware store under another Tender folder than the one **Settings › Tender folder** names —
+after your settings were reset, for instance — stays where it is with its links, Tender places no new link to it, and a
+row whose place has no working link to it says why, also while the drive that folder lies on is not connected: _Tender's
+copy is recorded under /run/media/deck/SD/Tender, which the settings do not name as Tender's folder, so Tender links
+nothing here._ Tender offers no way to delete it, whether that drive is connected or not: its row has no **Delete**, and
+**Delete downloads** does not count it. Where an older version of Tender also downloaded a file of the same name
+straight into RetroDECK's BIOS folder, the row's **Delete** is for that file alone, and its line says what it removed
+and what it left: _Deleted 1 file(s). Left sega_101.bin where it is: Tender's files are recorded under
+/run/media/deck/SD/Tender, but the settings name /home/deck/Tender as Tender's folder._ **Delete downloads** says it the
+same way: _Deleted 3 file(s). Left sega_101.bin where it is: …_, or _Left 2 file(s) where they are: …_ where it left
+more than one. Its row offers no **Download** and no **Replace…**, so it is not fetched a second time into the other
+folder; **Download required** leaves it out, and **Download all** passes over it, names it with the reason, and fetches
+and links the rest. [When the folder cannot be reached](where-your-data-lives.md#when-the-folder-cannot-be-reached) has
+the ways out.
 
 **It only ever deletes its own downloads and links.** A file is removed when Tender has a record of downloading it, a
 link when it points at a file of Tender's firmware store that Tender has a record of, and for no other reason.
@@ -1023,10 +1064,9 @@ new choice.
 complete command to start the game with ("Tender cannot start _emulator_ yet: _reason_."), **Play** is disabled and the
 play row says why on a line under its buttons, in yellow, behind a warning sign — and to choose another emulator in the
 menu, where the game offers another; starting the game from Steam's library is refused with the same words. Where the
-emulator's own reading of the game also refuses it, that reason is the one said: a PS3 game installed as a folder whose
-emulator cannot start a folder — RPCS3 Shortcut, RetroDECK's default — says so and names the emulators that can, such as
-**RPCS3 Directory**, for you to pick; Tender does not switch it by itself. Where whether the default is installed could
-not be established, the line asks you to choose an emulator, and Play stays disabled until you do. A pick you made
+emulator's own reading of the game also refuses it, that reason is the one said, with the emulators of the system known
+to start the game named for you to pick; Tender does not switch it by itself. Where whether the default is installed
+could not be established, the line asks you to choose an emulator, and Play stays disabled until you do. A pick you made
 stands whatever happens to it: only one whose name no longer exists gives way to the default, and the line says so.
 
 Per-game cores work for **any ROM filename**. Tender starts the chosen core's command itself, so it does not rely on

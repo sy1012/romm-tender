@@ -80,7 +80,7 @@ def _seed_library(harness, *, cover: str, updated_at: str = _OLD_UPDATED_AT) -> 
         "updated_at": updated_at,
     }
     harness.romm.roms[10] = rom
-    harness.settings["enabled_platforms"] = {"1": True}
+    harness.settings["enabled_platforms"] = {"n64": True}
 
 
 def _make_grid_resolvable(harness) -> None:
@@ -112,7 +112,7 @@ def _download_cover_from_url_urls(harness):
 async def _run_sync(harness, run_id: str) -> None:
     box = _box(harness)
     assert box.try_begin_run(run_id, kind=SyncRunKind.APPLY) is True
-    await _orchestrator(harness)._do_sync_per_unit()
+    await _orchestrator(harness)._do_sync_per_unit(preferred_region="auto")
 
 
 async def _drain_apply(harness, tries: int = 5000) -> None:

@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from domain.emulator_sources import RETRODECK
 from domain.extra_content import extra_content_files, read_from_folders, ticked_by_default
+from domain.platform_system import PlatformKeys
 from domain.retrodeck_folders import FolderRefused
 from lib.errors import Refused
 from lib.path_safety import PathTraversalError, safe_join
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
     import logging
 
     from domain.extra_content import ExtraContentFile, ExtraContentFolders
+    from domain.platform_system import SystemPair
     from domain.rom_install import RomInstall
     from services.protocols import (
         ActiveCoreReader,
@@ -95,7 +97,11 @@ class ExtraContentOffer:
             install = uow.rom_installs.get(rom_id)
         if rom is None:
             raise Refused("not_found", f"ROM {rom_id} is not in the library")
-        system = install.system if install is not None else self._platform_system(rom.platform_slug)
+        system = (
+            install.system
+            if install is not None
+            else self._platform_system(PlatformKeys.of(rom.platform_slug, rom.platform_fs_slug))
+        )
         if system is None or (install is not None and install.package_boot_file is not None):
             return _not_offered(installed=install is not None)
         label = self._label(rom_id)
@@ -121,15 +127,15 @@ class ExtraContentOffer:
             "rom_folder": rom_folder,
         }
 
-    def _platform_system(self, platform_slug: str) -> str | None:
-        return self._platform_systems.platform_system(platform_slug, source=RETRODECK).taken
+    def _platform_system(self, keys: PlatformKeys) -> str | SystemPair | None:
+        return self._platform_systems.platform_system(keys, source=RETRODECK).one_system
 
     def _label(self, rom_id: int) -> str | None:
         resolved = self._active_core.resolve_rom(rom_id)
         option = resolved.choice.option if resolved is not None else None
         return option.label if option is not None else None
 
-    def _rom_folder(self, system: str) -> str | None:
+    def _rom_folder(self, system: str | SystemPair) -> str | None:
         folder = self._retrodeck_folders.download_folder(system)
         return None if isinstance(folder, FolderRefused) else folder
 

@@ -1,5 +1,6 @@
 """Tests for SyncReporter, RunFinalizer and LibraryViews — post-apply roms upserts, finalisation, registry queries."""
 
+import dataclasses
 import json
 import os
 
@@ -144,6 +145,71 @@ class TestGetSyncStats:
         with uow:
             assert uow.roms.get(10).shortcut_app_id is None
             assert uow.roms.get(20).shortcut_app_id is None
+
+
+class TestGetSyncStatsCountsThePlatformsOfTheBoundGames:
+    """Main's "N games · M platforms" describes one set of games, whatever the toggles say (#2776 D1)."""
+
+    @pytest.mark.asyncio
+    async def test_no_toggle_ever_saved_counts_the_platforms_of_the_bound_games(self, library):
+        """No toggle saved: the count is still the bound games' platforms."""
+        _seed_rom(library.uow, 10, app_id=1001, platform_slug="n64")
+        _seed_rom(library.uow, 20, app_id=1002, platform_slug="snes")
+        library.settings["enabled_platforms"] = {}
+        library.settings["enabled_platform_ids"] = None
+
+        assert library.sync.get_sync_stats()["platforms"] == 2
+
+    @pytest.mark.asyncio
+    async def test_an_enabled_platform_with_no_bound_shortcut_is_not_counted(self, library):
+        _seed_rom(library.uow, 10, app_id=1001, platform_slug="n64")
+        _seed_rom(library.uow, 20, app_id=None, platform_slug="snes")
+        library.settings["enabled_platforms"] = {"n64": True, "snes": True, "gba": True}
+        library.settings["enabled_platform_ids"] = None
+
+        assert library.sync.get_sync_stats()["platforms"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_disabled_platform_whose_shortcuts_are_still_bound_is_counted(self, library):
+        _seed_rom(library.uow, 10, app_id=1001, platform_slug="n64")
+        _seed_rom(library.uow, 20, app_id=1002, platform_slug="snes")
+        library.settings["enabled_platforms"] = {"n64": True, "snes": False}
+        library.settings["enabled_platform_ids"] = None
+
+        assert library.sync.get_sync_stats()["platforms"] == 2
+
+    @pytest.mark.asyncio
+    async def test_toggles_still_kept_by_id_do_not_change_the_count(self, library):
+        _seed_rom(library.uow, 10, app_id=1001, platform_slug="n64")
+        library.settings["enabled_platforms"] = {}
+        library.settings["enabled_platform_ids"] = {"1": True, "2": False, "3": True}
+
+        assert library.sync.get_sync_stats()["platforms"] == 1
+
+    @pytest.mark.asyncio
+    async def test_several_games_on_one_platform_count_it_once(self, library):
+        _seed_rom(library.uow, 10, app_id=1001, platform_slug="n64", name="Game A")
+        _seed_rom(library.uow, 20, app_id=1002, platform_slug="n64", name="Game B")
+
+        assert library.sync.get_sync_stats()["platforms"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_bound_game_with_no_fs_slug_is_on_no_platform(self, library):
+        """As in the Platforms listing, a row with no ``fs_slug`` recorded belongs to no platform (#2452 D17)."""
+        rom = Rom(
+            rom_id=10,
+            platform_slug="n64",
+            platform_fs_slug=None,
+            name="Game",
+            fs_name="Game.z64",
+            shortcut_app_id=1001,
+            last_synced_at="2025-01-01T00:00:00",
+        )
+        with library.uow as uow:
+            uow.roms.save(rom)
+
+        stats = library.sync.get_sync_stats()
+        assert (stats["roms"], stats["platforms"]) == (1, 0)
 
 
 class TestGetSyncStatsLastAttempt:
@@ -929,9 +995,7 @@ class TestCommitUnitResults:
         assert rom.revision == ""
         assert rom.is_main_sibling is False
 
-    def test_commit_persists_fs_size_bytes_from_pending(self, library):
-        """The server-reported ROM size (#1395) rides the pending entry onto the
-        upserted ``Rom``, refreshed every sync like the version dimensions."""
+    def test_commit_records_no_size_of_the_whole_game(self, library):
         uow = library.uow
         _stage(
             library.sync._box,
@@ -950,28 +1014,7 @@ class TestCommitUnitResults:
         with uow:
             rom = uow.roms.get(42)
         assert rom is not None
-        assert rom.fs_size_bytes == 3_145_728
-
-    def test_commit_defaults_fs_size_bytes_when_pending_omits_it(self, library):
-        """A pending entry with no size upserts a Rom carrying NULL (size unknown)."""
-        uow = library.uow
-        _stage(
-            library.sync._box,
-            42,
-            {
-                "name": "Game",
-                "fs_name": "game.z64",
-                "platform_slug": "gb",
-                "cover_path": "",
-            },
-        )
-
-        library.sync._reporter._commit_unit_results_io({"42": 100001}, [{"id": 42}])
-
-        with uow:
-            rom = uow.roms.get(42)
-        assert rom is not None
-        assert rom.fs_size_bytes is None
+        assert 3_145_728 not in dataclasses.astuple(rom)
 
     @pytest.mark.parametrize(("pending", "stored"), [({"has_file_on_disk": False}, False), ({}, True)])
     def test_commit_persists_whether_romm_has_a_file(self, library, pending, stored):
@@ -2149,7 +2192,8 @@ class TestFinalizePerUnitRun:
         The data-loss guard: Steam collapses "7 up" and "7 Up" onto one
         case-insensitive collection, so the run finalizer must emit a single key with
         BOTH member sets — otherwise the second Steam create overwrites the first
-        and its games are lost. First-seen casing wins for display.
+        and its games are lost. The sorted-first spelling names it, as the
+        preview lists it (#2776 D4).
         """
 
         library.settings["collection_naming_mode"] = "merge"
@@ -2171,8 +2215,8 @@ class TestFinalizePerUnitRun:
         )
 
         payload = next(c for c in emit.call_args_list if c[0][0] == "sync_collections")[0][1]
-        # ONE key (first-seen casing "7 up"), 2 + 5 = 7 apps unioned, neither set dropped.
-        assert payload["romm_collection_app_ids"] == {"7 up": [1001, 1002, 1003, 1004, 1005, 1006, 1007]}
+        # ONE key (sorted-first spelling "7 Up"), 2 + 5 = 7 apps unioned, neither set dropped.
+        assert payload["romm_collection_app_ids"] == {"7 Up": [1001, 1002, 1003, 1004, 1005, 1006, 1007]}
 
     @pytest.mark.asyncio
     async def test_merge_unions_names_joined_only_through_upper_case(self, library, emit):
@@ -2194,7 +2238,7 @@ class TestFinalizePerUnitRun:
         )
 
         payload = next(c for c in emit.call_args_list if c[0][0] == "sync_collections")[0][1]
-        assert payload["romm_collection_app_ids"] == {"\u0131x": [1001, 1002]}
+        assert payload["romm_collection_app_ids"] == {"Ix": [1001, 1002]}
 
     @pytest.mark.asyncio
     async def test_by_label_merges_same_type_case_variants(self, library, emit):
@@ -2216,8 +2260,8 @@ class TestFinalizePerUnitRun:
         )
 
         payload = next(c for c in emit.call_args_list if c[0][0] == "sync_collections")[0][1]
-        # One key ("abc", first-seen casing), both apps unioned.
-        assert payload["romm_collection_app_ids"] == {"abc": [1001, 1002]}
+        # One key ("ABC", the sorted-first spelling), both apps unioned.
+        assert payload["romm_collection_app_ids"] == {"ABC": [1001, 1002]}
 
     @pytest.mark.asyncio
     async def test_by_label_keeps_different_type_case_variants_separate(self, library, emit):
@@ -2269,6 +2313,24 @@ class TestFinalizePerUnitRun:
         (display, app_ids) = next(iter(platform_map.items()))
         assert fold_collection_name(display) == "retro"
         assert set(app_ids) == {1001, 1002}
+
+    @pytest.mark.asyncio
+    async def test_a_merged_platform_collection_is_named_by_its_sorted_first_spelling(self, library, emit):
+        """The first bound row is on "retro", the second on "Retro": the bucket is "Retro" (#2776 D8)."""
+
+        uow = library.uow
+        _seed_rom(uow, 1, app_id=1001, platform_slug="a", name="A")
+        _seed_rom(uow, 2, app_id=1002, platform_slug="b", name="B")
+
+        await library.run_finalizer.finalize_per_unit_run(
+            pending_collection_memberships={},
+            pending_platform_rom_ids={1, 2},
+            platform_names={"a": "retro", "b": "Retro"},
+            processed_platform_folders={"a", "b"},
+        )
+
+        payload = next(c for c in emit.call_args_list if c[0][0] == "sync_collections")[0][1]
+        assert payload["platform_app_ids"] == {"Retro": [1001, 1002]}
 
     @pytest.mark.asyncio
     async def test_platform_names_union_when_joined_only_through_upper_case(self, library, emit):

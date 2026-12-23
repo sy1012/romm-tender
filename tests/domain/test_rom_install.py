@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from domain.package_install import InstalledTitle
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 
 
 class TestMarkInstalled:
@@ -17,6 +17,7 @@ class TestMarkInstalled:
             platform_slug="psx",
             system="psx",
             installed_at="2026-05-28T10:00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
         assert install.rom_id == 42
         assert install.file_path == "/roms/psx/FF7/FF7.m3u"
@@ -34,6 +35,7 @@ class TestMarkInstalled:
             platform_slug="snes",
             system="snes",
             installed_at="2026-05-28T10:00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
         assert install.file_path == "/roms/snes/Super Metroid.sfc"
         assert install.rom_dir is None
@@ -47,6 +49,7 @@ class TestMarkInstalled:
                 platform_slug="snes",
                 system="snes",
                 installed_at="2026-05-28T10:00:00",
+                origin=InstallOrigin.DOWNLOADED,
             )
 
 
@@ -60,6 +63,7 @@ class TestRelocate:
             platform_slug="ps",
             system="psx",
             installed_at="2026-05-28T10:00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
         install.relocate("/new/dir", "/new/dir/game.iso")
         assert install.rom_dir == "/new/dir"
@@ -74,6 +78,7 @@ class TestRelocate:
             platform_slug="n64",
             system="n64",
             installed_at="2026-05-28T10:00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
         install.relocate(None, "/new/roms/n64/zelda.z64")
         assert install.rom_dir is None
@@ -89,6 +94,7 @@ class TestTheFetchedSize:
             platform_slug="gc",
             system="gc",
             installed_at="t",
+            origin=InstallOrigin.DOWNLOADED,
             fetched_size_bytes=7,
         )
         assert install.fetched_size_bytes == 7
@@ -102,6 +108,7 @@ class TestTheFetchedSize:
                 platform_slug="gc",
                 system="gc",
                 installed_at="t",
+                origin=InstallOrigin.DOWNLOADED,
                 fetched_size_bytes=0,
             )
 
@@ -116,6 +123,7 @@ class TestExtraContent:
             platform_slug="switch",
             system="switch",
             installed_at="2026-11-17T00:00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
 
     def test_a_fresh_install_records_none(self):
@@ -158,6 +166,7 @@ class TestExtraContent:
             platform_slug="snes",
             system="snes",
             installed_at="2026-11-17T00:00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
 
         with pytest.raises(ValueError, match="one file"):
@@ -184,6 +193,7 @@ class TestInstallFromPackage:
             platform_slug="ps3",
             system="ps3",
             installed_at="2026-11-18T00:00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
         install.add_extra_content(12, "Update.pkg", 300)
         return install
@@ -207,3 +217,70 @@ class TestInstallFromPackage:
 
         with pytest.raises(ValueError, match="package"):
             install.add_extra_content(13, "DLC.pkg", 1)
+
+
+class TestOriginAndFolder:
+    @pytest.mark.parametrize("origin", list(InstallOrigin))
+    def test_an_install_records_its_origin(self, origin: InstallOrigin):
+        install = RomInstall.mark_installed(
+            rom_id=1,
+            file_path="/r/g",
+            rom_dir=None,
+            platform_slug="gc",
+            system="gc",
+            installed_at="t",
+            origin=origin,
+        )
+        assert install.origin is origin
+
+    def test_an_install_lies_under_no_tender_folder_unless_one_is_given(self):
+        install = RomInstall.mark_installed(
+            rom_id=1,
+            file_path="/r/g",
+            rom_dir=None,
+            platform_slug="gc",
+            system="gc",
+            installed_at="t",
+            origin=InstallOrigin.DOWNLOADED,
+        )
+        assert install.folder is None
+
+    def test_an_install_records_the_tender_folder_it_lies_under(self):
+        install = RomInstall.mark_installed(
+            rom_id=1,
+            file_path="/home/deck/Tender/roms/gc/g.rvz",
+            rom_dir=None,
+            platform_slug="gc",
+            system="gc",
+            installed_at="t",
+            origin=InstallOrigin.DOWNLOADED,
+            folder="/home/deck/Tender",
+        )
+        assert install.folder == "/home/deck/Tender"
+
+    def test_an_empty_folder_is_refused(self):
+        with pytest.raises(ValueError, match="folder"):
+            RomInstall.mark_installed(
+                rom_id=1,
+                file_path="/r/g",
+                rom_dir=None,
+                platform_slug="gc",
+                system="gc",
+                installed_at="t",
+                origin=InstallOrigin.DOWNLOADED,
+                folder="",
+            )
+
+    def test_relocating_keeps_the_origin_and_the_folder(self):
+        install = RomInstall.mark_installed(
+            rom_id=1,
+            file_path="/old/g",
+            rom_dir=None,
+            platform_slug="gc",
+            system="gc",
+            installed_at="t",
+            origin=InstallOrigin.RECOGNISED,
+            folder="/home/deck/Tender",
+        )
+        install.relocate(None, "/new/g")
+        assert (install.origin, install.folder) == (InstallOrigin.RECOGNISED, "/home/deck/Tender")

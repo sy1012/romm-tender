@@ -46,7 +46,9 @@ timeline per slot, newest wins.
 
 When a game has several [versions](managing-games.md#versions) — a `(USA)` dump and a `(Europe)` one, a `(Rev 1)`, and
 so on — each version has its **own** saves, on RomM and on disk. Automatic sync only ever touches the **active version**
-(the one currently bound to the shortcut). Switching versions never copies, moves, or deletes a save.
+(the one currently bound to the shortcut). Switching versions never copies, moves, or deletes a save. The **Saves** tab
+follows a switch: the active slot shows the saves of the version now bound, and any other slot or **Previous Versions**
+list you had open closes; opened again, it shows that version's saves.
 
 That means an inactive version's local saves simply wait: if you switch away from a downloaded version whose saves
 haven't been synced to RomM — saves that were never uploaded, or that changed since their last sync — those saves stay
@@ -92,6 +94,21 @@ runs or not. While a game runs:
 
 When a press is refused and no game is running, see
 [A save action says the game is running](troubleshooting.md#a-save-action-says-the-game-is-running).
+
+### A game RomM no longer has
+
+A game you downloaded stays on this device after it is removed from RomM, and so do its saves. RomM has nowhere to keep
+them any more, so a sync of that game uploads nothing: it stops as soon as RomM refuses the first save file, once Tender
+has asked RomM and RomM confirmed it no longer has the game. Your save files stay on this device as they are — nothing
+is moved, deleted or marked as synced.
+
+- **Sync Save Files**, the sync after you quit the game, the check before it starts and a version switch that first
+  syncs the version you leave say: "RomM no longer has this game — its saves stay on this device". The check before a
+  start still asks whether to play anyway.
+- Restoring a save version and **Copy to slot** sync the game first, and say the same after "Couldn't restore the save:"
+  or "Couldn't copy the save:".
+- **Sync All Saves Now** syncs every other game and names it: "_\<game\>_ is no longer on RomM — its saves stay on this
+  device". The game is not counted among the games synced, and it is no error.
 
 ## Important: Use Your Own RomM Account
 
@@ -193,8 +210,9 @@ device.
 In the line it answers with, "Synced _N_ save(s) across _M_ ROM(s)", _M_ counts the games whose saves it compared with
 RomM, those already in step included. After it, it says how many games it skipped and why, one reason at a time: games
 not set up for save sync, games whose saves cannot be synced, games whose saves folder does not exist (naming the
-folder), games whose saves are written beside the game file, and, by name, games that are running. A missing saves
-folder makes the sync fail, as syncing that one game would; every other skip is no error.
+folder), games whose saves are written beside the game file, and, by name, games
+[RomM no longer has](#a-game-romm-no-longer-has) and games that are running. A missing saves folder makes the sync fail,
+as syncing that one game would; every other skip is no error.
 
 ## Resolving Conflicts
 
@@ -331,9 +349,10 @@ error of its own, and when this device cannot write a save it downloads, a full 
 server error that does not come from RomM itself — the kind a proxy sends when RomM behind it is stopped — still counts
 as the server being unreachable, because it says nothing about RomM being up. This applies to both surfaces: the warning
 shown before launch and the "after exit" toast both name the actual cause rather than a generic "failed to sync"
-message. When more than one save file fails in the same sync, the toast shows the first file's reason followed by a "(+N
-more)" count so the message stays short. If you see an authentication message, re-enter your server URL and sign in
-again in Tender's settings.
+message. When every save file fails, the toast leads with the first file's reason, followed by a "(+N more)" count where
+more than one failed, so the message stays short; when only some fail, it counts the saves that did sync, uploaded and
+downloaded alike ("Synced 2 save(s), 1 error(s) — …"), before the first reason. If you see an authentication message,
+re-enter your server URL and sign in again in Tender's settings.
 
 One more thing "Server offline" is never used for: syncs run one at a time on your Deck, so if you exit two games within
 moments of each other, the second one's sync waits for the first. If that wait runs long the second sync is skipped, and

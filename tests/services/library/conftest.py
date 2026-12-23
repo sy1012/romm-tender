@@ -8,6 +8,7 @@ All but the metadata service check conflict rules, and theirs share one
 """
 
 import asyncio
+import threading
 from dataclasses import dataclass
 from typing import Any, Protocol
 from unittest.mock import MagicMock
@@ -33,7 +34,7 @@ from adapters.steam_config import SteamConfigAdapter
 from bootstrap import LibraryWiring, wire_library
 from lib.prune_conflicts import PruneConflicts
 from services.active_core_resolver import ActiveCoreResolver, ActiveCoreResolverConfig
-from services.artwork import ArtworkService, ArtworkServiceConfig
+from services.artwork import ArtworkOrphanSweep, ArtworkOrphanSweepConfig, ArtworkService, ArtworkServiceConfig
 from services.library import (
     ChunkDispatcher,
     CollectionFetcher,
@@ -45,6 +46,7 @@ from services.library import (
     UnitApplier,
 )
 from services.metadata import MetadataService, MetadataServiceConfig
+from services.platform_switches import PlatformSwitches, PlatformSwitchesConfig
 from services.platform_systems import PlatformSystemService, PlatformSystemServiceConfig
 from services.shortcut_removal import ShortcutRemovalService, ShortcutRemovalServiceConfig
 
@@ -147,17 +149,29 @@ async def make_library(tmp_path, emit, logger, home) -> MakeLibrary:
             ),
         )
 
+        cover_art_file_store = CoverArtFileStoreAdapter()
+        cover_cache_dir = str(tmp_path / "covers")
         artwork_service = ArtworkService(
             config=ArtworkServiceConfig(
                 romm_api=api,
                 steam_config=steam_config,
-                cover_art_file_store=CoverArtFileStoreAdapter(),
-                cover_cache_dir=str(tmp_path / "covers"),
+                cover_art_file_store=cover_art_file_store,
+                cover_cache_dir=cover_cache_dir,
                 loop=running,
                 logger=logger,
                 get_pending_sync=dict,
                 uow_factory=FakeUnitOfWorkFactory(uow=uow),
                 conflict_rules=_make_conflict_rules(prune_conflicts=prune_conflicts),
+                orphan_sweep=ArtworkOrphanSweep(
+                    config=ArtworkOrphanSweepConfig(
+                        steam_config=steam_config,
+                        cover_art_file_store=cover_art_file_store,
+                        cover_cache_dir=cover_cache_dir,
+                        loop=running,
+                        logger=logger,
+                        uow_factory=FakeUnitOfWorkFactory(uow=uow),
+                    ),
+                ),
             ),
         )
 
@@ -219,6 +233,11 @@ async def make_library(tmp_path, emit, logger, home) -> MakeLibrary:
                 running_rom_ids=running_games,
                 refiling=FakeListingRefiler(),
                 platform_listing=platform_systems,
+                platform_switches=PlatformSwitches(
+                    config=PlatformSwitchesConfig(
+                        settings=settings, settings_persister=persister, lock=threading.Lock()
+                    )
+                ),
             ),
         )
 

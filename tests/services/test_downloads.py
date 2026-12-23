@@ -9,11 +9,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from _factories import (
     _make_conflict_rules,
+    _make_install_bounds,
     _make_prune_conflicts,
     _refused_by_conflict_rule,
 )
@@ -22,7 +23,7 @@ from fakes.fake_core_info_provider import FakeCoreInfoProvider
 from fakes.fake_extra_content_reader import FakeExtraContentReader
 from fakes.fake_package_install import FakePackageInstallControl, FakePackageInstallReader, write_boot_file
 from fakes.fake_platform_core_reader import FakePlatformCoreReader
-from fakes.fake_platform_systems import RETRODECK_SOURCE, FakePlatformSystems
+from fakes.fake_platform_systems import RETRODECK_SOURCE, FakePlatformSystems, platform_answer
 from fakes.fake_retrodeck_folders import FakeRetroDeckFolders
 from fakes.fake_save_location_reader import FakeSaveLocationReader
 from fakes.fake_unit_of_work import FakeUnitOfWork, FakeUnitOfWorkFactory
@@ -31,15 +32,16 @@ from fakes.system_time import FakeClock
 from adapters.adoption_move import AdoptionMoveAdapter
 from adapters.download_file import DownloadFileAdapter
 from adapters.rom_files import RomFileAdapter
+from adapters.tender_folder import TenderFolderAdapter
 from domain.package_install import NO_BOOT_FILE, InstalledTitle, PackageInstallPlan
-from domain.platform_system import NO_SYSTEM, SWITCHED_OFF, PlatformSystem
+from domain.platform_system import NO_SYSTEM, SEVERAL, SWITCHED_OFF, PlatformKeys, PlatformSystem, SystemPair
 from domain.refusal import DomainRefused
 from domain.retrodeck_folders import GAME_DOWNLOAD, FolderRefused, finding_refusal, switched_off
 from domain.rom import Rom
 from domain.rom_adoption import TargetOccupied
 from domain.rom_file import NoFileOnRomm
 from domain.rom_files import TMP_EXT, ZIP_TMP_EXT
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 from domain.version_metadata import VersionMetadata
 from lib.errors import NotInstalled, Refused, RommNotFoundError
 from lib.prune_conflicts import PruneConflicts
@@ -61,6 +63,7 @@ from services.downloads import (
 )
 from services.downloads._names import safe_extract_dir_name
 from services.downloads._state import DownloadControl
+from services.leftover_tmp_cleanup import LeftoverTmpCleanupService, LeftoverTmpCleanupServiceConfig
 from services.rom_adoption import RomAdoptionService, RomAdoptionServiceConfig
 from services.rom_adoption.renamer import AdoptionIncomplete
 from services.rom_install_recorder import RomInstallRecorder, RomInstallRecorderConfig
@@ -100,6 +103,7 @@ def _seed_install(
                 platform_slug=system,
                 system=system,
                 installed_at="2026-01-01T00:00:00+00:00",
+                origin=InstallOrigin.DOWNLOADED,
             )
         )
 
@@ -112,6 +116,7 @@ def _seed_group_member(
     app_id: int | None,
     installed: bool,
     system: str = "n64",
+    folder: str | None = None,
 ) -> None:
     """Seed one ``Rom`` in a sibling group (controllable app_id + group key), optionally installed.
 
@@ -135,11 +140,13 @@ def _seed_group_member(
             uow.rom_installs.save(
                 RomInstall.mark_installed(
                     rom_id=rom_id,
-                    file_path=f"/roms/{system}/game_{rom_id}.z64",
+                    file_path=f"{folder or ''}/roms/{system}/game_{rom_id}.z64",
                     rom_dir=None,
                     platform_slug=system,
                     system=system,
                     installed_at="2026-01-01T00:00:00+00:00",
+                    origin=InstallOrigin.DOWNLOADED,
+                    folder=folder,
                 )
             )
 
@@ -235,6 +242,7 @@ class MakeDownloads(Protocol):
         target_gate: Any = None,
         rom_remover: Any = None,
         migration_pending: bool = False,
+        unreachable: dict[str, Refused] | None = None,
     ) -> DownloadsHarness: ...
 
 
@@ -264,6 +272,7 @@ async def make_downloads(emit, logger) -> MakeDownloads:
         target_gate=None,
         rom_remover=None,
         migration_pending=False,
+        unreachable=None,
     ) -> DownloadsHarness:
         romm_api = MagicMock()
         shared_platform_systems = FakePlatformSystems()
@@ -389,6 +398,26 @@ async def make_downloads(emit, logger) -> MakeDownloads:
                 logger=logger,
             ),
         )
+        removal = RomRemovalService(
+            config=RomRemovalServiceConfig(
+                logger=logger,
+                loop=running,
+                clock=FakeClock(now=datetime(2026, 1, 1, tzinfo=UTC)),
+                emit=fixture_emit,
+                rom_file_store=RomFileAdapter(),
+                install_bounds=_make_install_bounds(
+                    FakeRetroDeckFolders(roms=os.path.join(os.path.expanduser("~"), "retrodeck", "roms"))
+                    if removal_folders is None
+                    else removal_folders,
+                    FakeUnitOfWorkFactory(uow),
+                    unreachable=unreachable,
+                ),
+                download_queue_cleanup=queue,
+                active_downloads=state.active_rom_ids,
+                uow_factory=FakeUnitOfWorkFactory(uow),
+                conflict_rules=_make_conflict_rules(prune_conflicts=prune_conflicts),
+            ),
+        )
         service = DownloadService(
             config=DownloadServiceConfig(
                 state=state,
@@ -403,26 +432,9 @@ async def make_downloads(emit, logger) -> MakeDownloads:
                 retrodeck_folders=download_folders,
                 target_gate=adoption.check_download_target if target_gate is None else target_gate,
                 uow_factory=FakeUnitOfWorkFactory(uow),
-                # Late-bound remover for the #1298 sibling supersede — resolved at call
-                # time, by which point the removal service is constructed below.
-                rom_remover=(lambda: harness.removal.remove_rom_unchecked) if rom_remover is None else rom_remover,
+                rom_remover=removal.remove_rom_unchecked if rom_remover is None else rom_remover,
                 conflict_rules=conflict_rules,
                 extra_content_offer=offer,
-            ),
-        )
-        removal = RomRemovalService(
-            config=RomRemovalServiceConfig(
-                logger=logger,
-                loop=running,
-                clock=FakeClock(now=datetime(2026, 1, 1, tzinfo=UTC)),
-                emit=fixture_emit,
-                rom_file_store=RomFileAdapter(),
-                retrodeck_folders=FakeRetroDeckFolders(roms=os.path.join(os.path.expanduser("~"), "retrodeck", "roms"))
-                if removal_folders is None
-                else removal_folders,
-                download_queue_cleanup=service,
-                uow_factory=FakeUnitOfWorkFactory(uow),
-                conflict_rules=_make_conflict_rules(prune_conflicts=prune_conflicts),
             ),
         )
         harness = DownloadsHarness(
@@ -456,6 +468,53 @@ def downloads(make_downloads) -> DownloadsHarness:
 
 
 class TestStartDownload:
+    @pytest.mark.asyncio
+    async def test_the_folder_is_asked_with_the_pair_the_platform_named_and_the_transfer_keeps_its_key(
+        self, make_downloads, tmp_path
+    ):
+        """#2217 D16: the folder is asked by the pair the answer named; the install record will keep its key."""
+        snes = SystemPair("esde", "snes")
+        folders = FakeRetroDeckFolders(roms=str(tmp_path / "retrodeck" / "roms"))
+        downloads = make_downloads(
+            retrodeck_folders=folders,
+            removal_folders=FakeRetroDeckFolders(roms=str(tmp_path / "retrodeck" / "roms")),
+            platform_systems=FakePlatformSystems({"snes": snes}),
+            loop=MagicMock(),
+        )
+        rom_detail = {"id": 43, "name": "Mario", "fs_name": "mario.sfc", "fs_size_bytes": 1024, "platform_slug": "snes"}
+        downloads.loop.run_in_executor = _hops_answering(rom_detail)
+
+        def _close_coro_task(coro, _name):
+            coro.close()
+            return MagicMock()
+
+        downloads.service._tasks.spawn = _close_coro_task
+        downloads.download_file_store.disk_free = lambda _path: 500 * 1024 * 1024
+
+        transferred: list[str] = []
+
+        def run(
+            rom_id,
+            rom_detail,
+            target_path,
+            system,
+            file_name,
+            control,
+            *,
+            platform_name,
+            resume=False,
+            extra_content=(),
+        ):
+            transferred.append(system)
+            return asyncio.sleep(0)
+
+        with patch.object(downloads.transfer, "run", new=run):
+            result = await downloads.service.start_download(43)
+
+        assert result["success"] is True
+        assert folders.download_asked == [snes]
+        assert transferred == ["snes"]
+
     @pytest.mark.asyncio
     async def test_starts_download_task(self, make_downloads, tmp_path):
 
@@ -602,14 +661,13 @@ class TestCancelDownload:
 
     @pytest.mark.asyncio
     async def test_cancels_paused_download_deletes_tmp_evicts_and_emits(self, downloads, tmp_path, emit):
-        """A paused download has no live task: cancel deletes the partial .tmp,
-        emits the terminal cancelled frame, and evicts the entry (#149
-        downloads-round finding A/B). Previously this was a silent no-op."""
+        """A paused download has no live task: cancel deletes the partial,
+        emits the terminal cancelled frame, and evicts the entry."""
 
         roms_dir = tmp_path / "retrodeck" / "roms" / "n64"
         roms_dir.mkdir(parents=True)
         target_path = str(roms_dir / "zelda.z64")
-        tmp_file = target_path + ".tmp"
+        tmp_file = target_path + ".tender-partial"
         with open(tmp_file, "wb") as f:
             f.write(b"\x00" * 256)  # the partial the pause kept for resume
 
@@ -645,7 +703,7 @@ class TestCancelDownload:
     async def test_cancels_paused_download_without_recorded_target_still_evicts(self, downloads, emit):
         """A paused entry lacking ``_target_path`` (defensive) still cancels: no
         tmp removal attempted, entry evicted, success returned. The startup sweep
-        reaps any orphaned .tmp."""
+        reaps any orphaned partial."""
 
         downloads.queue.enqueue(
             42,
@@ -794,6 +852,7 @@ class TestGetInstalledRom:
                 platform_slug="n64",
                 system="n64",
                 installed_at="2026-01-01T00:00:00+00:00",
+                origin=InstallOrigin.DOWNLOADED,
             )
         )
         result = downloads.service.get_installed_rom(42)
@@ -830,6 +889,7 @@ class TestRomInstallForeignKey:
                     platform_slug="n64",
                     system="n64",
                     installed_at="2026-01-01T00:00:00+00:00",
+                    origin=InstallOrigin.DOWNLOADED,
                 )
             )
         assert uow.committed is False
@@ -1046,6 +1106,7 @@ class TestOccupiedTargetPreFlight:
                     platform_slug="n64",
                     system="n64",
                     installed_at="2026-01-01T00:00:00+00:00",
+                    origin=InstallOrigin.DOWNLOADED,
                 )
             )
 
@@ -1808,9 +1869,8 @@ class TestDoDownloadSingleFile:
                 42, rom_detail, target_path, "n64", "zelda.z64", _admitted(downloads, 42), platform_name="Nintendo 64"
             )
 
-        # File ends up at target_path (not .tmp)
         assert os.path.exists(target_path)
-        assert not os.path.exists(target_path + ".tmp")
+        assert not os.path.exists(target_path + ".tender-partial")
         # RomInstall record persisted via the Unit of Work.
         installed = downloads.uow.rom_installs.get(42)
         assert installed is not None
@@ -1821,6 +1881,7 @@ class TestDoDownloadSingleFile:
         assert installed.system == "n64"
         assert installed.platform_slug == "n64"
         assert installed.installed_at
+        assert (installed.origin, installed.folder) == (InstallOrigin.DOWNLOADED, None)
         # download_complete event emitted
         emit_calls = [c for c in emit.call_args_list if c[0][0] == "download_complete"]
         assert len(emit_calls) == 1
@@ -2008,6 +2069,7 @@ class TestASystemFolderLinkedToAnotherDrive:
         installed = downloads.uow.rom_installs.get(55)
         assert installed is not None
         assert installed.rom_dir == str(drive / "FF7.m3u")
+        assert (installed.origin, installed.folder) == (InstallOrigin.DOWNLOADED, None)
         assert (drive / "FF7.m3u" / "disc1.cue").exists()
         result = await downloads.removal.remove_rom(55)
 
@@ -2077,8 +2139,7 @@ class TestDoDownloadMultiFile:
         assert (extract_dir / "disc2.cue").exists()
         # The pre-rename staging dir must not linger.
         assert not (roms_dir / "FF7").exists()
-        # .zip.tmp is cleaned up
-        assert not os.path.exists(target_path + ".zip.tmp")
+        assert not os.path.exists(target_path + ".zip.tender-partial")
         # RomInstall record has rom_dir pointing at the renamed dir.
         installed = downloads.uow.rom_installs.get(55)
         assert installed is not None
@@ -2178,8 +2239,7 @@ class TestDoDownloadMultiFile:
         # path exists but as a directory — never a flat verbatim .nsp file.
         assert not os.path.isfile(target_path)
         assert os.path.isdir(target_path)
-        # .zip.tmp is cleaned up
-        assert not os.path.exists(target_path + ".zip.tmp")
+        assert not os.path.exists(target_path + ".zip.tender-partial")
         # RomInstall record registers rom_dir (renamed extract path), and the
         # launch file_path points inside it — not a flat file written verbatim.
         installed = downloads.uow.rom_installs.get(99)
@@ -2279,7 +2339,7 @@ class TestDoDownloadMultiFile:
         roms_dir = tmp_path / "retrodeck" / "roms" / "ps3"
         roms_dir.mkdir(parents=True)
         # target_path is derived from files[0] (the nested-single filename) — for a
-        # multi-file ROM it only ever names the transient .zip.tmp, never the dir.
+        # multi-file ROM it only ever names the transient partial, never the dir.
         target_path = str(roms_dir / "AttackoftheDwarfGekko.dbm")
 
         # ZIP mirroring RomM's mod_zip output: PS3_GAME at the root (no wrapper
@@ -2653,7 +2713,7 @@ class TestDoDownloadMultiFile:
 
         roms_base = str(tmp_path / "retrodeck" / "roms")
         target_path = os.path.join(roms_base, "psx", "FF7.zip")
-        tmp_zip = target_path + ".zip.tmp"
+        tmp_zip = target_path + ".zip.tender-partial"
 
         fake.make_dirs(roms_base)
         # The ZIP the fake "extracts": two members so total > any single member.
@@ -2732,7 +2792,7 @@ class TestADownloadUnderWay:
         target_path = os.path.join(roms_base, "psx", "FF7.zip")
         fake = FakeDownloadFileStore()
         fake.make_dirs(roms_base)
-        fake.set_zip_members(target_path + ".zip.tmp", {"disc1.bin": b"\x00" * 6, "disc2.bin": b"\x00" * 4})
+        fake.set_zip_members(target_path + ".zip.tender-partial", {"disc1.bin": b"\x00" * 6, "disc2.bin": b"\x00" * 4})
         downloads = make_downloads(retrodeck_folders=folders, download_file_store=fake)
         rom_detail = {
             "id": 55,
@@ -3388,7 +3448,7 @@ class TestDoDownloadNestedSingleFile:
         assert installed.rom_dir == str(roms_dir / "My Game.chd")
         assert installed.file_path == str(roms_dir / "My Game.chd" / "My Game.chd")
         assert os.path.isfile(installed.file_path)
-        assert not os.path.exists(target_path + ".tmp")
+        assert not os.path.exists(target_path + ".tender-partial")
 
     @pytest.mark.asyncio
     async def test_nested_single_file_start_download_uses_files_entry(self, make_downloads, tmp_path):
@@ -3773,7 +3833,7 @@ class TestAPlatformWithNoSystemDownloadsNothing:
     )
     @pytest.mark.asyncio
     async def test_it_is_refused_naming_why(self, make_downloads, tmp_path, state, system, reason):
-        platform = PlatformSystem(state, "xbox-360", "Xbox 360", system=system, source=RETRODECK_SOURCE)
+        platform = platform_answer(state, "xbox-360", system, name="Xbox 360")
         downloads = make_downloads(platform_systems=FakePlatformSystems(answers={"xbox-360": platform}))
         made_dirs: list[str] = []
         downloads.download_file_store.make_dirs = lambda p: made_dirs.append(p)
@@ -3794,10 +3854,54 @@ class TestAPlatformWithNoSystemDownloadsNothing:
             await downloads.service.start_download(78)
 
         assert refused.value.reason == reason
-        assert refused.value.details == {"source": "retrodeck", "platform": "Xbox 360", "system": system}
+        assert refused.value.details == {
+            "source": "retrodeck",
+            "platform": "Xbox 360",
+            "systems": [] if system is None else [system],
+            "slug": "xbox-360",
+            "folder": None,
+        }
         assert made_dirs == []
         assert 78 not in downloads.queue.entries
         assert 78 not in downloads.state.in_progress
+
+    @pytest.mark.asyncio
+    async def test_a_platform_of_several_systems_downloads_into_none_of_them(self, make_downloads):
+        """#2225 D8: Tender picks none of several systems, and a download lands in one system's folder."""
+        pairs = (SystemPair("romm", "sms"), SystemPair("folder", "sms"))
+        named = (SystemPair("esde", "mark3"), SystemPair("esde", "mastersystem"))
+        platform = PlatformSystem(
+            SEVERAL, PlatformKeys("sms"), "Master System", source=RETRODECK_SOURCE, named=named, asked=pairs
+        )
+        downloads = make_downloads(platform_systems=FakePlatformSystems(answers={"sms": platform}))
+        made_dirs: list[str] = []
+        downloads.download_file_store.make_dirs = lambda p: made_dirs.append(p)
+        rom_detail = {
+            "id": 79,
+            "name": "Alex Kidd",
+            "fs_name": "alex.sms",
+            "fs_size_bytes": 1024,
+            "platform_slug": "sms",
+        }
+
+        from unittest.mock import patch
+
+        with (
+            patch.object(downloads.romm_api, "get_rom", return_value=rom_detail),
+            pytest.raises(FolderRefused) as refused,
+        ):
+            await downloads.service.start_download(79)
+
+        assert refused.value.reason == "platform_systems_several"
+        assert refused.value.details == {
+            "source": "retrodeck",
+            "platform": "Master System",
+            "systems": ["mark3", "mastersystem"],
+            "slug": "sms",
+            "folder": None,
+        }
+        assert made_dirs == []
+        assert 79 not in downloads.queue.entries
 
     @pytest.mark.asyncio
     async def test_the_question_is_asked_off_the_loop(self, make_downloads):
@@ -3807,9 +3911,9 @@ class TestAPlatformWithNoSystemDownloadsNothing:
         platform_systems = FakePlatformSystems()
         original = platform_systems.platform_system
 
-        def recording(platform_slug, *, source=None, reading=None, ask_romm=True):
+        def recording(keys, *, source=None, reading=None, ask_romm=True):
             threads.append(threading.current_thread())
-            return original(platform_slug, source=source, reading=reading, ask_romm=ask_romm)
+            return original(keys, source=source, reading=reading, ask_romm=ask_romm)
 
         platform_systems.platform_system = recording
         downloads = make_downloads(platform_systems=platform_systems)
@@ -3842,7 +3946,7 @@ class TestCleanupPartialDownload:
 
     def test_cleans_tmp_file_single(self, downloads, tmp_path):
         target = str(tmp_path / "game.z64")
-        tmp_file = tmp_path / "game.z64.tmp"
+        tmp_file = tmp_path / "game.z64.tender-partial"
         tmp_file.write_text("partial")
 
         # Single-file: no extract dir, so extract_dir_name is unused ("").
@@ -3851,7 +3955,7 @@ class TestCleanupPartialDownload:
 
     def test_cleans_zip_tmp_multi(self, downloads, tmp_path):
         target = str(tmp_path / "game.zip")
-        zip_tmp = tmp_path / "game.zip.zip.tmp"
+        zip_tmp = tmp_path / "game.zip.zip.tender-partial"
         zip_tmp.write_text("partial zip")
 
         downloads.unpacker.remove_partial_download(target, True, "game")
@@ -4022,8 +4126,7 @@ class TestDoDownloadZipFailure:
             )
 
         assert downloads.queue.entries[66]["status"] == "failed"
-        # .zip.tmp should be cleaned up
-        assert not os.path.exists(target_path + ".zip.tmp")
+        assert not os.path.exists(target_path + ".zip.tender-partial")
 
 
 class TestDoDownloadPostDecodeTraversal:
@@ -4087,8 +4190,7 @@ class TestDoDownloadPostDecodeTraversal:
         # Already-extracted members are cleaned up — no half-installed ROM dir.
         assert not (roms_dir / "Evil").exists()
         assert not (roms_dir / "Evil.zip").is_dir()
-        # .zip.tmp cleaned up.
-        assert not os.path.exists(target_path + ".zip.tmp")
+        assert not os.path.exists(target_path + ".zip.tender-partial")
         # Nothing persisted.
         assert downloads.uow.rom_installs.get(88) is None
         # Queue marked failed.
@@ -5130,7 +5232,7 @@ class TestCleanupPartialDownloadFailureInjection:
         fake = FakeDownloadFileStore()
         target = "/roms/n64/game.z64"
         # Stage the two transient candidates plus a pre-existing install at the
-        # bare target. Cleanup must remove only the transients (the .tmp variant
+        # bare target. Cleanup must remove only the transients (the single file's
         # is marked failing) and NEVER the bare target (#1049 data-loss guard).
         fake.files[target + ZIP_TMP_EXT] = b"junk1"
         fake.files[target + TMP_EXT] = b"junk2"
@@ -5825,6 +5927,7 @@ class TestDoDownloadCancelReconcile:
                         platform_slug="psx",
                         system=system,
                         installed_at="2026-01-01T00:00:00+00:00",
+                        origin=InstallOrigin.DOWNLOADED,
                     )
                 )
             return (launch_file, None)
@@ -6315,8 +6418,6 @@ class TestCooperativeCancel:
 
 
 class TestPauseResume:
-    """#1124: pause keeps the partial .tmp; resume re-begins with resume=True."""
-
     @staticmethod
     def _folders(tmp_path) -> FakeRetroDeckFolders:
         return FakeRetroDeckFolders(
@@ -6346,7 +6447,7 @@ class TestPauseResume:
         control = DownloadControl()
 
         def fake_pause(_rom_id, _filename, dest, _progress_callback=None, *, resume=False, on_meta=None):
-            # Write a partial .tmp, then simulate the progress callback aborting
+            # Write a partial, then simulate the progress callback aborting
             # because the control was paused (the real path raises CancelledError).
             with open(dest, "wb") as f:
                 f.write(b"\x00" * 256)
@@ -6373,7 +6474,6 @@ class TestPauseResume:
                 42, rom_detail, target_path, "n64", "zelda.z64", control, platform_name="Nintendo 64"
             )
 
-        # Status flips to "paused" and the partial .tmp is KEPT for resume.
         assert downloads.queue.entries[42]["status"] == "paused"
         assert os.path.exists(target_path + TMP_EXT)
         # A terminal "paused" frame reached the frontend, carrying resumable.
@@ -6384,9 +6484,58 @@ class TestPauseResume:
         assert paused_frames[0][0][1]["resumable"] is True
         assert paused_frames[0][0][1]["bytes_downloaded"] == 256
 
+    @pytest.mark.parametrize("multi", [False, True], ids=["single file", "multi-file"])
+    async def test_the_next_start_removes_what_a_stopped_download_left_and_no_foreign_tmp(
+        self, make_downloads, tmp_path, logger, multi
+    ):
+        folders = self._folders(tmp_path)
+        downloads = make_downloads(retrodeck_folders=folders)
+        system_dir = tmp_path / "retrodeck" / "roms" / "n64"
+        system_dir.mkdir(parents=True)
+        target = system_dir / "zelda.z64"
+        foreign = [system_dir / "zelda.z64.tmp", system_dir / "zelda.z64.zip.tmp"]
+        for path in foreign:
+            path.write_text("someone else's")
+        rom_detail = {
+            "id": 42,
+            "name": "Zelda",
+            "fs_name": "zelda.z64",
+            "platform_slug": "n64",
+            "platform_name": "Nintendo 64",
+            "has_multiple_files": multi,
+        }
+        control = DownloadControl()
+
+        def stop_midway(_rom_id, _filename, dest, _progress_callback=None, *, resume=False, on_meta=None):
+            Path(dest).write_bytes(b"\x00" * 256)
+            control.paused = True
+            raise asyncio.CancelledError()
+
+        downloads.queue.enqueue(42, {"rom_id": 42, "status": "downloading", "progress": 0})
+        with (
+            patch.object(downloads.romm_api, "download_rom_content", side_effect=stop_midway),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await downloads.transfer.run(
+                42, rom_detail, str(target), "n64", "zelda.z64", control, platform_name="Nintendo 64"
+            )
+        left = [path for path in system_dir.iterdir() if path not in foreign]
+        assert [path.stat().st_size for path in left] == [256]
+
+        LeftoverTmpCleanupService(
+            config=LeftoverTmpCleanupServiceConfig(
+                logger=logger,
+                download_file_store=DownloadFileAdapter(),
+                retrodeck_folders=folders,
+                tender_folder=TenderFolderAdapter(settings={}, user_home=str(tmp_path)),
+            )
+        ).cleanup_leftover_tmp_files()
+
+        assert sorted(system_dir.iterdir()) == foreign
+        assert [path.read_text() for path in foreign] == ["someone else's"] * 2
+
     @pytest.mark.asyncio
     async def test_cancel_still_deletes_tmp(self, make_downloads, tmp_path):
-        """Contrast with pause: a cancel deletes the partial .tmp (no resume)."""
         from unittest.mock import patch
 
         downloads = make_downloads(retrodeck_folders=self._folders(tmp_path))
@@ -6421,8 +6570,6 @@ class TestPauseResume:
                 42, rom_detail, target_path, "n64", "zelda.z64", control, platform_name="Nintendo 64"
             )
 
-        # Cancel evicts its entry (#149 downloads-round) and deletes the partial
-        # .tmp — the contrast with pause, which keeps both for resume.
         assert 42 not in downloads.queue.entries
         assert not os.path.exists(target_path + TMP_EXT)
 
@@ -6532,7 +6679,6 @@ class TestPauseResume:
 
         roms_dir = tmp_path / "retrodeck" / "roms" / "n64"
         roms_dir.mkdir(parents=True)
-        # A partial .tmp left by the paused download.
         with open(str(roms_dir / "zelda.z64") + TMP_EXT, "wb") as f:
             f.write(b"\x00" * 256)
 
@@ -6675,7 +6821,7 @@ class TestPauseResume:
         result = downloads.service.pause_download(42)
         assert result["success"] is True
         assert result["message"] == "Download paused"
-        # paused flag set (not cancelled) so the terminal handler keeps the .tmp.
+        # paused flag set (not cancelled) so the terminal handler keeps the partial.
         assert control.paused is True
         assert control.cancelled is False
         assert task.cancelled() or task.cancelling()
@@ -6776,10 +6922,10 @@ class TestSiblingSupersedeRemoval:
     async def test_removes_superseded_sibling(self, make_downloads):
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: remover)
+        remover = AsyncMock(return_value={"success": True, "message": "ROM removed"})
+        downloads = make_downloads(rom_remover=remover)
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
-        remover = AsyncMock(return_value={"success": True, "message": "ROM removed"})
 
         await downloads.service.supersede_sibling_installs(1)
 
@@ -6789,11 +6935,11 @@ class TestSiblingSupersedeRemoval:
     async def test_a_sibling_already_uninstalled_is_skipped_not_an_abort(self, make_downloads):
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: remover)
-        _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
-        _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
         # A concurrent removal already cleaned it — not_installed is a no-op, not an abort.
         remover = AsyncMock(side_effect=NotInstalled("ROM not installed"))
+        downloads = make_downloads(rom_remover=remover)
+        _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
+        _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
 
         await downloads.service.supersede_sibling_installs(1)
 
@@ -6803,10 +6949,10 @@ class TestSiblingSupersedeRemoval:
     async def test_a_removal_refusal_propagates(self, make_downloads):
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(side_effect=boom))
+        boom = Refused("uninstall_failed", "boom")
+        downloads = make_downloads(rom_remover=AsyncMock(side_effect=boom))
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
-        boom = Refused("uninstall_failed", "boom")
 
         coro = downloads.service.supersede_sibling_installs(1)
         with pytest.raises(Refused) as refused:
@@ -6815,24 +6961,39 @@ class TestSiblingSupersedeRemoval:
         assert refused.value is boom
 
     @pytest.mark.asyncio
+    async def test_another_version_in_a_library_that_cannot_be_reached_holds_the_download_back(self, make_downloads):
+        tender = "/run/media/deck/SD/Tender"
+        waiting = Refused("folder_unreachable", "Tender's folder cannot be reached.", folder=tender)
+        downloads = make_downloads(unreachable={tender: waiting})
+        _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
+        _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True, folder=tender)
+
+        coro = downloads.service.supersede_sibling_installs(1)
+        with pytest.raises(Refused) as refused:
+            await coro
+
+        assert refused.value is waiting
+        assert downloads.uow.rom_installs.get(2) is not None
+
+    @pytest.mark.asyncio
     async def test_clean_group_no_remover_call(self, make_downloads):
 
-        # Solo ROM (no group) — the remover provider is never even resolved.
-        provider = MagicMock(side_effect=AssertionError("remover must not be resolved when nothing is superseded"))
-        downloads = make_downloads(rom_remover=provider)
+        # Solo ROM (no group) — the remover is never called.
+        remover = MagicMock(side_effect=AssertionError("remover must not be called when nothing is superseded"))
+        downloads = make_downloads(rom_remover=remover)
         _seed_group_member(downloads.uow, 1, group_key=None, app_id=42, installed=False)
 
         await downloads.service.supersede_sibling_installs(1)
-        provider.assert_not_called()
+        remover.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_start_download_removes_sibling_then_proceeds(self, make_downloads):
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: remover, loop=MagicMock())
+        remover = AsyncMock(return_value={"success": True, "message": "ROM removed"})
+        downloads = make_downloads(rom_remover=remover, loop=MagicMock())
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
-        remover = AsyncMock(return_value={"success": True, "message": "ROM removed"})
         started = _stage_download_prologue(downloads)
 
         result = await downloads.service.start_download(1)
@@ -6845,10 +7006,10 @@ class TestSiblingSupersedeRemoval:
     async def test_start_download_aborts_without_starting_when_removal_fails(self, make_downloads):
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(side_effect=boom), loop=MagicMock())
+        boom = Refused("uninstall_failed", "boom")
+        downloads = make_downloads(rom_remover=AsyncMock(side_effect=boom), loop=MagicMock())
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
-        boom = Refused("uninstall_failed", "boom")
         started = _stage_download_prologue(downloads)
 
         coro = downloads.service.start_download(1)
@@ -6863,10 +7024,6 @@ class TestSiblingSupersedeRemoval:
         # B1: the in-progress slot is claimed BEFORE the supersede await, so a
         # second start_download racing in while the first is suspended inside the
         # removal await is rejected with the existing already-downloading shape.
-        downloads = make_downloads(rom_remover=lambda: _blocking_remove, loop=MagicMock())
-        _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
-        _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
-
         entered = asyncio.Event()
         release = asyncio.Event()
 
@@ -6874,6 +7031,10 @@ class TestSiblingSupersedeRemoval:
             entered.set()
             await release.wait()
             return {"success": True, "message": "ROM removed"}
+
+        downloads = make_downloads(rom_remover=_blocking_remove, loop=MagicMock())
+        _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
+        _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
 
         _stage_download_prologue(downloads)
 
@@ -6894,7 +7055,7 @@ class TestSiblingSupersedeRemoval:
         # claim so the ROM isn't stuck "already downloading" until the backend restarts.
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(side_effect=RuntimeError("kaboom")))
+        downloads = make_downloads(rom_remover=AsyncMock(side_effect=RuntimeError("kaboom")))
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
 
@@ -6908,7 +7069,7 @@ class TestSiblingSupersedeRemoval:
         from unittest.mock import AsyncMock
 
         downloads = make_downloads(
-            rom_remover=lambda: AsyncMock(side_effect=Refused("uninstall_failed", "boom")), loop=MagicMock()
+            rom_remover=AsyncMock(side_effect=Refused("uninstall_failed", "boom")), loop=MagicMock()
         )
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
@@ -6925,7 +7086,7 @@ class TestSiblingSupersedeRemoval:
         # too, so a resume can't re-create the version we just removed.
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(return_value={"success": True, "message": "removed"}))
+        downloads = make_downloads(rom_remover=AsyncMock(return_value={"success": True, "message": "removed"}))
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
         downloads.queue.enqueue(2, {"rom_id": 2, "status": "paused"})
@@ -6938,7 +7099,7 @@ class TestSiblingSupersedeRemoval:
         # Only a PAUSED sibling row is evicted; a terminal/live row is untouched.
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(return_value={"success": True, "message": "removed"}))
+        downloads = make_downloads(rom_remover=AsyncMock(return_value={"success": True, "message": "removed"}))
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
         downloads.queue.enqueue(2, {"rom_id": 2, "status": "completed"})
@@ -6951,7 +7112,7 @@ class TestSiblingSupersedeRemoval:
         # S7: a successful supersede logs both the sibling id and the group's rom id.
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(return_value={"success": True, "message": "removed"}))
+        downloads = make_downloads(rom_remover=AsyncMock(return_value={"success": True, "message": "removed"}))
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
 
@@ -6964,9 +7125,7 @@ class TestSiblingSupersedeRemoval:
         # S7: a failed supersede logs at ERROR with both rom ids and the failure message.
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(
-            rom_remover=lambda: AsyncMock(side_effect=Refused("uninstall_failed", "delete blew up"))
-        )
+        downloads = make_downloads(rom_remover=AsyncMock(side_effect=Refused("uninstall_failed", "delete blew up")))
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
 
@@ -6983,10 +7142,10 @@ class TestSiblingSupersedeRemoval:
 
     @pytest.mark.asyncio
     async def test_supersede_logs_a_folder_refusal_as_it_logs_a_refusal(self, make_downloads, caplog):
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(side_effect=refusal))
+        refusal = FolderRefused("no_rom_root", "RetroDECK names no ROM folder.")
+        downloads = make_downloads(rom_remover=AsyncMock(side_effect=refusal))
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
-        refusal = FolderRefused("no_rom_root", "RetroDECK names no ROM folder.")
 
         coro = downloads.service.supersede_sibling_installs(1)
         with caplog.at_level(logging.INFO), pytest.raises(FolderRefused):
@@ -7001,23 +7160,23 @@ class TestSiblingSupersedeHandOver:
 
     @pytest.mark.asyncio
     async def test_a_sibling_recorded_at_the_adopted_path_loses_only_its_record(self, make_downloads):
-        provider = MagicMock(side_effect=AssertionError("nothing may be removed"))
-        downloads = make_downloads(rom_remover=provider)
+        remover = MagicMock(side_effect=AssertionError("nothing may be removed"))
+        downloads = make_downloads(rom_remover=remover)
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
 
         await downloads.service.supersede_sibling_installs(1, adopted_path="/roms/n64/game_2.z64")
 
         assert downloads.uow.rom_installs.get(2) is None
-        provider.assert_not_called()
+        remover.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_a_sibling_at_another_path_is_still_removed(self, make_downloads):
-        downloads = make_downloads(rom_remover=lambda: remover)
+        remover = AsyncMock(return_value={"success": True, "message": "ROM removed"})
+        downloads = make_downloads(rom_remover=remover)
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=42, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
         _seed_group_member(downloads.uow, 3, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
-        remover = AsyncMock(return_value={"success": True, "message": "ROM removed"})
 
         await downloads.service.supersede_sibling_installs(1, adopted_path="/roms/n64/game_3.z64")
 
@@ -7077,11 +7236,11 @@ class TestResumeSupersede:
         # strips a conflicting sibling install first (same guard as start_download).
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: remover, loop=MagicMock())
+        remover = AsyncMock(return_value={"success": True, "message": "removed"})
+        downloads = make_downloads(rom_remover=remover, loop=MagicMock())
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=None, installed=False)  # resume target
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)  # to strip
         downloads.queue.enqueue(1, {"rom_id": 1, "status": "paused", "resumable": True})
-        remover = AsyncMock(return_value={"success": True, "message": "removed"})
         started = _stage_download_prologue(downloads)
 
         result = await downloads.service.resume_download(1)
@@ -7111,11 +7270,11 @@ class TestResumeSupersede:
         # S1 + B1: a removal failure aborts the resume and releases the in-progress claim.
         from unittest.mock import AsyncMock
 
-        downloads = make_downloads(rom_remover=lambda: AsyncMock(side_effect=boom), loop=MagicMock())
+        boom = Refused("uninstall_failed", "boom")
+        downloads = make_downloads(rom_remover=AsyncMock(side_effect=boom), loop=MagicMock())
         _seed_group_member(downloads.uow, 1, group_key=_SUPERSEDE_GROUP, app_id=None, installed=False)
         _seed_group_member(downloads.uow, 2, group_key=_SUPERSEDE_GROUP, app_id=None, installed=True)
         downloads.queue.enqueue(1, {"rom_id": 1, "status": "paused"})
-        boom = Refused("uninstall_failed", "boom")
         started = _stage_download_prologue(downloads)
 
         coro = downloads.service.resume_download(1)
@@ -7174,15 +7333,15 @@ class TestResumeSupersede:
         # A non-paused entry returns not_paused without touching the supersede seam.
         from unittest.mock import MagicMock
 
-        provider = MagicMock(side_effect=AssertionError("supersede must not run for a non-paused resume"))
-        downloads = make_downloads(rom_remover=provider)
+        remover = MagicMock(side_effect=AssertionError("supersede must not run for a non-paused resume"))
+        downloads = make_downloads(rom_remover=remover)
         downloads.queue.enqueue(7, {"rom_id": 7, "status": "downloading"})
 
         coro = downloads.service.resume_download(7)
         with pytest.raises(Refused) as refused:
             await coro
         assert refused.value.reason == "not_paused"
-        provider.assert_not_called()
+        remover.assert_not_called()
 
 
 # ── The start and resume use cases: rules, the retained task, the lease ───────
@@ -7776,7 +7935,7 @@ class TestTooLittleSpaceToUnpack:
         payload = _zip_bytes(_SATURN_SET)
         detail = _single_zip_detail(payload)
         target = str(roms / "saturn" / "Game.zip")
-        (roms / "saturn" / "Game.zip.tmp").write_bytes(payload)
+        (roms / "saturn" / "Game.zip.tender-partial").write_bytes(payload)
         _seed_rom(downloads.uow, 77, platform_slug="saturn")
         downloads.queue.enqueue(77, {"rom_id": 77, "status": "downloading"})
 
@@ -7799,7 +7958,7 @@ class TestTooLittleSpaceToUnpack:
         payload = _zip_bytes(_SATURN_SET)
         detail = _single_zip_detail(payload)
         target = str(roms / "saturn" / "Game.zip")
-        (roms / "saturn" / "Game.zip.tmp").write_bytes(payload[:100])
+        (roms / "saturn" / "Game.zip.tender-partial").write_bytes(payload[:100])
         _seed_rom(downloads.uow, 77, platform_slug="saturn")
 
         fetched, _failures = await self._run(downloads, detail, target, payload, emit)
@@ -7811,7 +7970,7 @@ class TestTooLittleSpaceToUnpack:
         payload = _zip_bytes(_SATURN_SET)
         detail = _single_zip_detail(payload)
         target = str(roms / "saturn" / "Game.zip")
-        (roms / "saturn" / "Game.zip.tmp").write_bytes(_zip_bytes({"Game.cue": b"FILE"}))
+        (roms / "saturn" / "Game.zip.tender-partial").write_bytes(_zip_bytes({"Game.cue": b"FILE"}))
         _seed_rom(downloads.uow, 77, platform_slug="saturn")
 
         fetched, _failures = await self._run(downloads, detail, target, payload, emit)
@@ -7835,7 +7994,7 @@ class TestTooLittleSpaceToUnpack:
             }
         ]
         detail = {**_single_zip_detail(payload), "files": listing}
-        (roms / "saturn" / "Game.zip.tmp").write_bytes(payload)
+        (roms / "saturn" / "Game.zip.tender-partial").write_bytes(payload)
         started = _stage_download_prologue(downloads, rom_id=77)
         downloads.loop.run_in_executor = _hops_answering(detail)
         downloads.download_file_store.disk_free = lambda _path: 10 * 1024**3

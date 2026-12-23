@@ -13,14 +13,14 @@ from fakes.fake_firmware_resolver import FakeFirmwareResolver
 from fakes.fake_listing_refiler import FakeListingRefiler
 from fakes.fake_path_exists_reader import FakePathExistsReader
 from fakes.fake_platform_core_reader import FakePlatformCoreReader
-from fakes.fake_platform_systems import RETRODECK_SOURCE, FakePlatformSystems
+from fakes.fake_platform_systems import FakePlatformSystems, platform_answer
 from fakes.fake_retrodeck_folders import FakeRetroDeckFolders
 from fakes.fake_unit_of_work import FakeUnitOfWork, FakeUnitOfWorkFactory
 from fakes.running_loop import running_loop
 from fakes.system_time import FakeClock
 
 from adapters.firmware_file import FirmwareFileAdapter
-from domain.platform_system import NO_SYSTEM, PlatformSystem
+from domain.platform_system import NO_SYSTEM, SEVERAL, PlatformKeys, SystemPair
 from domain.retrodeck_folders import GAME_DOWNLOAD, switched_off
 from domain.rom_save_sync_state import FileSyncState
 from services.achievements import AchievementsService, AchievementsServiceConfig
@@ -78,7 +78,7 @@ class GameDetailHarness:
     uow: FakeUnitOfWork
     settings: dict[str, Any]
     candidate_present: bool = False
-    candidate_probe_calls: list[tuple[str, str]] = field(default_factory=list)
+    candidate_probe_calls: list[tuple[PlatformKeys, str]] = field(default_factory=list)
 
 
 @pytest.fixture
@@ -123,6 +123,7 @@ def game_detail(clock, active_core_resolver, path_probe) -> GameDetailHarness:
                     platform_firmware_resolver=firmware_resolver,
                     platform_systems=FakePlatformSystems(),
                     prepare_folder=lambda: "/home/deck/Tender",
+                    not_current_refusal=lambda: lambda folder: None,
                     uow_factory=FakeUnitOfWorkFactory(),
                     clock=FakeClock(now=datetime(2026, 1, 1, tzinfo=UTC)),
                     data_dir="/home/deck/.local/share/romm-tender",
@@ -140,8 +141,8 @@ def game_detail(clock, active_core_resolver, path_probe) -> GameDetailHarness:
         ),
     )
 
-    def candidate_probe(platform_slug: str, fs_name: str) -> bool:
-        harness.candidate_probe_calls.append((platform_slug, fs_name))
+    def candidate_probe(keys: PlatformKeys, fs_name: str) -> bool:
+        harness.candidate_probe_calls.append((keys, fs_name))
         return harness.candidate_present
 
     service = GameDetailService(
@@ -251,7 +252,7 @@ def _seed_metadata(game_detail, rom_id, *, cached_at, summary="", genres=(), app
 
 def _install_rom(game_detail, tmp_path, rom_id=42, system="gba", file_name="pokemon.gba"):
     """Helper: seed a ``RomInstall`` record (Rom must already exist for the FK)."""
-    from domain.rom_install import RomInstall
+    from domain.rom_install import InstallOrigin, RomInstall
 
     install_dir = tmp_path / "retrodeck" / "roms" / system
     with game_detail.uow:
@@ -263,6 +264,7 @@ def _install_rom(game_detail, tmp_path, rom_id=42, system="gba", file_name="poke
                 platform_slug=system,
                 system=system,
                 installed_at="2025-01-01T00:00:00",
+                origin=InstallOrigin.DOWNLOADED,
             )
         )
 
@@ -484,7 +486,7 @@ class TestFileMissingAt:
 
     @pytest.mark.asyncio
     async def test_a_folder_backed_download_is_named_by_its_folder(self, game_detail):
-        from domain.rom_install import RomInstall
+        from domain.rom_install import InstallOrigin, RomInstall
 
         _seed_rom(game_detail, 10, app_id=50000, platform_slug="psx")
         rom_dir = f"{_ROMS_BASE}/psx/FF7"
@@ -497,6 +499,7 @@ class TestFileMissingAt:
                     platform_slug="psx",
                     system="psx",
                     installed_at="2025-01-01T00:00:00",
+                    origin=InstallOrigin.DOWNLOADED,
                 )
             )
 
@@ -506,7 +509,7 @@ class TestFileMissingAt:
 
     @pytest.mark.asyncio
     async def test_a_folder_that_is_still_there_is_not_missing(self, game_detail, path_probe):
-        from domain.rom_install import RomInstall
+        from domain.rom_install import InstallOrigin, RomInstall
 
         _seed_rom(game_detail, 10, app_id=50000, platform_slug="psx")
         rom_dir = f"{_ROMS_BASE}/psx/FF7"
@@ -519,6 +522,7 @@ class TestFileMissingAt:
                     platform_slug="psx",
                     system="psx",
                     installed_at="2025-01-01T00:00:00",
+                    origin=InstallOrigin.DOWNLOADED,
                 )
             )
         path_probe.paths.add(rom_dir)
@@ -566,7 +570,7 @@ class TestTargetPathOccupied:
         result = await game_detail.service.get_cached_game_detail(50000)
 
         assert result["adoption_candidate_present"] is True
-        assert game_detail.candidate_probe_calls == [("snes", "game_10.sfc")]
+        assert game_detail.candidate_probe_calls == [(PlatformKeys("snes", "snes"), "game_10.sfc")]
 
     @pytest.mark.asyncio
     async def test_no_candidate_leaves_the_page_saying_download(self, game_detail):
@@ -642,8 +646,12 @@ class TestTargetPathOccupied:
         assert result["target_path_occupied"] is False
 
     @pytest.mark.asyncio
-    async def test_false_where_the_platform_has_no_system_in_retrodeck(self, game_detail, path_probe):
-        platform = PlatformSystem(NO_SYSTEM, "snes", "SNES", source=RETRODECK_SOURCE)
+    @pytest.mark.parametrize(
+        ("state", "system"), [(NO_SYSTEM, None), (SEVERAL, (SystemPair("esde", "snes"), SystemPair("esde", "sfc")))]
+    )
+    async def test_false_where_the_platform_has_no_system_in_retrodeck(self, game_detail, path_probe, state, system):
+        """Several systems are no one folder to look in either."""
+        platform = platform_answer(state, "snes", system, name="SNES")
         game_detail.service._platform_systems = FakePlatformSystems(answers={"snes": platform})
         folders = game_detail.service._retrodeck_folders
         asked_folders: list[object] = []
@@ -661,9 +669,9 @@ class TestTargetPathOccupied:
         asked: list[tuple[str | None, bool]] = []
         original = platform_systems.platform_system
 
-        def recording(platform_slug, *, source=None, reading=None, ask_romm=True):
+        def recording(keys, *, source=None, reading=None, ask_romm=True):
             asked.append((source, ask_romm))
-            return original(platform_slug, source=source, reading=reading, ask_romm=ask_romm)
+            return original(keys, source=source, reading=reading, ask_romm=ask_romm)
 
         platform_systems.platform_system = recording
         game_detail.service._platform_systems = platform_systems
@@ -971,7 +979,7 @@ class TestGetBiosStatusFound:
     @pytest.mark.asyncio
     async def test_an_installed_game_hands_its_install_record_to_the_bios_check(self, game_detail):
         """An installed game's BIOS answer is about the system its record holds, not the platform's current one."""
-        from domain.rom_install import RomInstall
+        from domain.rom_install import InstallOrigin, RomInstall
 
         _seed_rom(game_detail, 42, app_id=50000, name="Game", platform_slug="dc")
         install = RomInstall(
@@ -981,6 +989,7 @@ class TestGetBiosStatusFound:
             platform_slug="dc",
             system="naomi",
             installed_at="2026-01-01T00:00:00+00:00",
+            origin=InstallOrigin.DOWNLOADED,
         )
         with game_detail.uow:
             game_detail.uow.rom_installs.save(install)
@@ -1434,7 +1443,7 @@ class TestInstalledFromAPackage:
     @pytest.mark.asyncio
     async def test_a_title_installed_from_a_package_says_so(self, game_detail):
         from domain.package_install import InstalledTitle
-        from domain.rom_install import RomInstall
+        from domain.rom_install import InstallOrigin, RomInstall
 
         _seed_rom(game_detail, 10, app_id=50000, platform_slug="ps3", fs_name="Game")
         install = RomInstall.mark_installed(
@@ -1444,6 +1453,7 @@ class TestInstalledFromAPackage:
             platform_slug="ps3",
             system="ps3",
             installed_at="now",
+            origin=InstallOrigin.DOWNLOADED,
         )
         install.install_from_package(
             InstalledTitle("/drive/game/NPUB30000", "/drive/game/NPUB30000/USRDIR/EBOOT.BIN", "/in")

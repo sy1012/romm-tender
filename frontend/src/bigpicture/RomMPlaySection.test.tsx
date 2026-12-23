@@ -99,6 +99,7 @@ vi.mock("../utils/formatters", async (importOriginal) => {
   return {
     formatLastPlayed: vi.fn((rt: number) => (rt ? "2024-01-15" : "")),
     formatPlaytime: vi.fn((m: number) => (m ? "1h 30m" : "")),
+    formatSteamPlaytime: actual.formatSteamPlaytime,
     // Deterministic echo so the SPACE REQUIRED cell's rendered value is
     // recognizable in assertions; null (unknown size) yields "" per the real impl.
     formatBytes: vi.fn((b: number | null) => (b == null ? "" : `${b}bytes`)),
@@ -108,37 +109,41 @@ vi.mock("../utils/formatters", async (importOriginal) => {
   };
 });
 const realFormatters = await vi.importActual<typeof import("../utils/formatters")>("../utils/formatters");
-vi.mock("../utils/playSection", () => ({
-  applySaveSyncDisplay: vi.fn(() => ({ status: null, label: "" })),
-  // Must stay in sync with the beforeEach re-stub (resetAllMocks wipes this impl) —
-  // a fixed return folds a BIOS need into every mount that resolves a rom.
-  extractBiosInfo: vi.fn((status: unknown) =>
-    status
-      ? { biosNeeded: true, biosLabel: "OK", biosRequiredMissing: false }
-      : { biosNeeded: false, biosLabel: "", biosRequiredMissing: false },
-  ),
-  extractCoreInfo: vi.fn(
-    (c: {
-      active_core_label?: string | null;
-      platform_core_label?: string | null;
-      has_game_override?: boolean;
-      emulator_data_available?: boolean;
-      emulators?: unknown[];
-    }) => ({
-      activeCoreLabel: c.active_core_label ?? null,
-      activeCoreIsDefault: true,
-      emulators: c.emulators ?? [],
-      emulatorDataAvailable: c.emulator_data_available ?? true,
-      platformCoreLabel: c.platform_core_label ?? null,
-      hasGameOverride: c.has_game_override ?? false,
-    }),
-  ),
-  resolveSaveSyncLabel: vi.fn(() => "synced label"),
-  // timeoutMs returns a Promise that never resolves — Promise.race with
-  // testConnection always wins. Tests can override per-case to drive the
-  // timeout branch.
-  timeoutMs: vi.fn(() => new Promise(() => {})),
-}));
+vi.mock("../utils/playSection", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../utils/playSection")>();
+  return {
+    applySaveSyncDisplay: vi.fn(() => ({ status: null, label: "" })),
+    // Must stay in sync with the beforeEach re-stub (resetAllMocks wipes this impl) —
+    // a fixed return folds a BIOS need into every mount that resolves a rom.
+    extractBiosInfo: vi.fn((status: unknown) =>
+      status
+        ? { biosNeeded: true, biosLabel: "OK", biosRequiredMissing: false }
+        : { biosNeeded: false, biosLabel: "", biosRequiredMissing: false },
+    ),
+    extractCoreInfo: vi.fn(
+      (c: {
+        active_core_label?: string | null;
+        platform_core_label?: string | null;
+        has_game_override?: boolean;
+        emulator_data_available?: boolean;
+        emulators?: unknown[];
+      }) => ({
+        activeCoreLabel: c.active_core_label ?? null,
+        activeCoreIsDefault: true,
+        emulators: c.emulators ?? [],
+        emulatorDataAvailable: c.emulator_data_available ?? true,
+        platformCoreLabel: c.platform_core_label ?? null,
+        hasGameOverride: c.has_game_override ?? false,
+      }),
+    ),
+    formatAchievementCount: actual.formatAchievementCount,
+    resolveSaveSyncLabel: vi.fn(() => "synced label"),
+    // timeoutMs returns a Promise that never resolves — Promise.race with
+    // testConnection always wins. Tests can override per-case to drive the
+    // timeout branch.
+    timeoutMs: vi.fn(() => new Promise(() => {})),
+  };
+});
 vi.mock("../utils/sectionRefresh", () => ({
   refreshAchievementsInBackground: vi.fn(),
   refreshBiosInBackground: vi.fn(),
@@ -198,9 +203,9 @@ vi.mock("@decky/ui", async () => {
     quickAccessMenuClasses: undefined,
     Tabs: undefined,
     ScrollPanel: undefined,
-    findModule: vi.fn(() => undefined),
-    findModuleExport: vi.fn(() => undefined),
-    findClassModule: vi.fn(() => undefined),
+    toastClasses: undefined,
+    findVar: vi.fn(() => undefined),
+    moduleScopes: new Map(),
     ErrorBoundary: undefined,
     findSP: vi.fn(() => undefined),
     ConfirmModal: (p: AnyProps) => ce("div", { "data-testid": "confirm-modal" }, p.children as never),
@@ -396,6 +401,7 @@ describe("RomMPlaySection", () => {
       activeCoreIsDefault: true,
       emulatorDataAvailable: true,
       emulatorDataReason: null,
+      emulatorDataSystem: null,
       emulatorSource: { kind: "retrodeck", starts_games: true },
       emulatorPlatformSystem: null,
       emulators: [],
@@ -414,6 +420,7 @@ describe("RomMPlaySection", () => {
         coreInfoFixture({
           emulator_data_available: true,
           emulator_data_reason: null,
+          emulator_data_system: null,
           emulator_source: { kind: "retrodeck", starts_games: true },
           platform_system: null,
           emulators: [],
@@ -436,6 +443,7 @@ describe("RomMPlaySection", () => {
       coreInfoFixture({
         emulator_data_available: true,
         emulator_data_reason: null,
+        emulator_data_system: null,
         emulator_source: { kind: "retrodeck", starts_games: true },
         platform_system: null,
         emulators: [],
@@ -2416,11 +2424,13 @@ describe("RomMPlaySection", () => {
       const before = domListenerCount("romm_data_changed");
       const { unmount } = render(<RomMPlaySection appId={testAppId} />);
       await flushAsync();
-      // Three listeners: the game-detail store's, opened by this section's
+      // Four listeners: the game-detail store's, opened by this section's
       // subscription, + the child VersionPicker's (it also refreshes on
-      // version_switched, #1297) + this section's own, which announces the save
-      // verdict after an emulator source change. All are removed on unmount.
-      expect(domListenerCount("romm_data_changed")).toBe(before + 3);
+      // version_switched, #1297) + the child DiscSelector's (it reads the bound
+      // ROM's discs again on version_switched) + this section's own, which
+      // announces the save verdict after an emulator source change. All are
+      // removed on unmount.
+      expect(domListenerCount("romm_data_changed")).toBe(before + 4);
       unmount();
       expect(domListenerCount("romm_data_changed")).toBe(before);
     });
@@ -2543,6 +2553,7 @@ describe("RomMPlaySection", () => {
           has_game_override: false,
           emulator_data_available: true,
           emulator_data_reason: null,
+          emulator_data_system: null,
           emulator_source: { kind: "retrodeck", starts_games: true },
           platform_system: null,
           emulators: [
@@ -2620,6 +2631,7 @@ describe("RomMPlaySection", () => {
           has_game_override: false,
           emulator_data_available: true,
           emulator_data_reason: null,
+          emulator_data_system: null,
           emulator_source: { kind: "retrodeck", starts_games: true },
           platform_system: null,
           emulators: [
@@ -3621,6 +3633,7 @@ describe("RomMPlaySection", () => {
         });
         expect(vi.mocked(backend.deleteLocalSaves)).toHaveBeenCalledWith(42);
         expect(vi.mocked(toaster.toast)).toHaveBeenCalledWith(expect.objectContaining({ body: "Deleted 4" }));
+        expect(getGameDetail(testAppId).saveSyncStatus).toBe("none");
         const ev = listener.mock.calls.map((c) => c[0] as CustomEvent).find((e) => e.detail.type === "save_sync");
         expect(ev?.detail).toEqual({ type: "save_sync", rom_id: 42 });
       } finally {
@@ -3707,6 +3720,7 @@ describe("RomMPlaySection", () => {
           has_game_override: false,
           emulator_data_available: true,
           emulator_data_reason: null,
+          emulator_data_system: null,
           emulator_source: { kind: "retrodeck", starts_games: true },
           platform_system: null,
           emulators: [
@@ -3738,6 +3752,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: true,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -3865,6 +3880,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: true,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4007,6 +4023,7 @@ describe("RomMPlaySection", () => {
           has_game_override: true,
           emulator_data_available: true,
           emulator_data_reason: null,
+          emulator_data_system: null,
           emulator_source: { kind: "retrodeck", starts_games: true },
           platform_system: null,
           emulators: [
@@ -4040,6 +4057,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: false,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4198,6 +4216,7 @@ describe("RomMPlaySection", () => {
       activeCoreIsDefault: true,
       emulatorDataAvailable: true,
       emulatorDataReason: null,
+      emulatorDataSystem: null,
       emulatorSource: { kind: "retrodeck", starts_games: true },
       emulatorPlatformSystem: null,
       emulators: [
@@ -4336,6 +4355,7 @@ describe("RomMPlaySection", () => {
         ],
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         platformCoreLabel: null,
@@ -4469,6 +4489,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: true,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4518,6 +4539,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: false,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4565,6 +4587,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: true,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4610,6 +4633,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: false,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4651,6 +4675,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: false,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4696,6 +4721,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: false,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -4983,6 +5009,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: true,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [
@@ -5015,6 +5042,7 @@ describe("RomMPlaySection", () => {
       activeCoreIsDefault: true,
       emulatorDataAvailable: false,
       emulatorDataReason: reason,
+      emulatorDataSystem: null,
       emulatorSource: source,
       emulatorPlatformSystem: null,
       emulators: [],
@@ -5075,6 +5103,7 @@ describe("RomMPlaySection", () => {
         has_game_override: true,
         emulator_data_available: true,
         emulator_data_reason: null,
+        emulator_data_system: null,
         emulator_source: { kind: "retrodeck" as const, starts_games: true },
         platform_system: null,
         emulators: [
@@ -5116,6 +5145,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: false,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: core.emulator_source,
         emulatorPlatformSystem: null,
         emulators: core.emulators,
@@ -5187,6 +5217,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: false,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: TWO,
@@ -5278,6 +5309,43 @@ describe("RomMPlaySection", () => {
       const notes = [...container.querySelectorAll<HTMLElement>('.romm-play-section-row [data-testid="start-note"]')];
       expect(notes.map((note) => note.textContent)).toContain("ES-DE leaves %RPCS3_GAMEID% unfilled in this command.");
       expect(capturedPlayButton[capturedPlayButton.length - 1]!.emulatorRefusal).toBeNull();
+    });
+
+    describe("a platform several of the source's systems answer (#2225 D8)", () => {
+      const SEVERAL = {
+        state: "several",
+        source: "retrodeck",
+        systems: ["mark3", "mastersystem"],
+        platform: "Master System",
+        slug: "sms",
+        folder: "sms",
+      } as const;
+      const NOTE =
+        "RetroDECK has several systems for Master System (mark3, mastersystem), and Tender links its games into none of them.";
+
+      it("says under the row why the game is linked into no frontend folder", async () => {
+        const { container } = await mountWith({
+          emulatorPlatformSystem: { ...SEVERAL, systems: [...SEVERAL.systems] },
+        });
+
+        const notes = [...container.querySelectorAll<HTMLElement>('.romm-play-section-row [data-testid="start-note"]')];
+        expect(notes.map((note) => note.textContent)).toContain(NOTE);
+      });
+
+      it("where the emulator list could not be given, says so too, with no start to refuse", async () => {
+        const { container } = await mountWith({
+          emulatorPlatformSystem: { ...SEVERAL, systems: [...SEVERAL.systems] },
+          emulatorDataAvailable: false,
+          emulatorDataReason: "platform_systems_several",
+          emulatorDataSystem: null,
+          emulators: [],
+          emulatorStart: null,
+        });
+
+        const notes = [...container.querySelectorAll<HTMLElement>('.romm-play-section-row [data-testid="start-note"]')];
+        expect(notes.map((note) => note.textContent)).toContain(NOTE);
+        expect(container.querySelector('[data-testid="emulator-refusal"]')).toBeNull();
+      });
     });
 
     it("tells Play while the page's check still runs (#2195 D32)", async () => {
@@ -5377,6 +5445,7 @@ describe("RomMPlaySection", () => {
         activeCoreIsDefault: true,
         emulatorDataAvailable: true,
         emulatorDataReason: null,
+        emulatorDataSystem: null,
         emulatorSource: { kind: "retrodeck", starts_games: true },
         emulatorPlatformSystem: null,
         emulators: [],
@@ -5450,6 +5519,20 @@ describe("RomMPlaySection", () => {
       expect(capturedPlayButton[capturedPlayButton.length - 1]!.emulatorRefusal).toBe(sentence);
     });
 
+    it("points at no emulator menu with one emulator and no default, which the page opens only when more than one is listed", async () => {
+      const { container } = await mountWith({
+        activeCoreLabel: null,
+        emulators: [standaloneEmu("RPCS3 Shortcut (Standalone)", false, { reason: "no_find_rule", declared_index: 0 })],
+        emulatorStart: { state: "choose", reason: "no_find_rule", entry: "RPCS3 Shortcut (Standalone)" },
+        gameLaunch: null,
+      });
+      const sentence =
+        "No emulator is the default, because whether RPCS3 Shortcut (Standalone) is installed could not be established (ES-DE has no rule for finding it).";
+      expect(container.textContent).toContain(sentence);
+      expect(container.textContent).not.toContain("emulator menu");
+      expect(capturedPlayButton[capturedPlayButton.length - 1]!.emulatorRefusal).toBe(sentence);
+    });
+
     it("names a pick that no longer exists, and the user's choice in ES-DE that Tender does not start with", async () => {
       const { container } = await mountWith({
         activeCoreLabel: "Genesis Plus GX",
@@ -5500,14 +5583,14 @@ describe("RomMPlaySection", () => {
         },
         device_id: "d",
         last_sync_check_at: null,
-        save_sync_display: { status: "none", label: "Save sync off — saves in content dir", last_sync_check_at: null },
+        save_sync_display: { status: "none", label: "No saves", last_sync_check_at: null },
       });
       const { container } = render(<RomMPlaySection appId={testAppId} />);
       await flushAsync();
 
       // The status a card would have read did land, so its absence is the card's.
       expect(vi.mocked(backend.getSaveStatus)).toHaveBeenCalledWith(42);
-      expect(container.textContent).not.toContain("Save sync off");
+      expect(container.textContent).not.toContain("No saves");
       expect(container.textContent).not.toContain("Write Saves to Content Directory");
       expect(container.firstElementChild).toBe(container.querySelector(".romm-play-section-row"));
     });
@@ -5849,6 +5932,45 @@ describe("RomMPlaySection", () => {
       expect(vi.mocked(backend.getSgdbResolution)).not.toHaveBeenCalled();
       expect(vi.mocked(toaster.toast)).toHaveBeenCalledWith(
         expect.objectContaining({ body: "Failed to refresh artwork" }),
+      );
+    });
+
+    it("says the connection was lost where applying the artwork loses it (#2776 D3)", async () => {
+      vi.mocked(backend.getSgdbResolution).mockResolvedValue({ decision: "resolved", sgdb_id: 42 });
+      const items = await openMenu();
+      vi.mocked(backend.getArtworkSlots)
+        .mockResolvedValueOnce(withRows({ cover: "chosen" }))
+        .mockRejectedValueOnce(new HostTransportError("connection_lost", "socket closed"));
+      vi.mocked(toaster.toast).mockClear();
+      await act(async () => {
+        await items[0]!.props.onClick?.();
+      });
+      expect(vi.mocked(backend.refreshSgdbArtwork)).toHaveBeenCalledWith(77, 42);
+      expect(vi.mocked(toaster.toast)).toHaveBeenCalledWith(
+        expect.objectContaining({ body: "Failed to refresh artwork: the connection to Tender's backend was lost." }),
+      );
+    });
+
+    it.each([
+      ["an endpoint that raised", new HostTransportError("backend_exception", "KeyError"), "Failed to refresh artwork"],
+      [
+        "a stranded panel",
+        new HostTransportError("stranded_panel", "Tender was restarted — restart Steam to use it again."),
+        "Tender was restarted — restart Steam to use it again.",
+      ],
+    ])("words %s as D9 says and logs what it caught (#2776)", async (_kind, error, body) => {
+      vi.mocked(backend.getSgdbResolution).mockResolvedValue({ decision: "resolved", sgdb_id: 42 });
+      const items = await openMenu();
+      vi.mocked(backend.getArtworkSlots)
+        .mockResolvedValueOnce(withRows({ cover: "chosen" }))
+        .mockRejectedValueOnce(error);
+      vi.mocked(toaster.toast).mockClear();
+      await act(async () => {
+        await items[0]!.props.onClick?.();
+      });
+      expect(vi.mocked(toaster.toast)).toHaveBeenCalledWith(expect.objectContaining({ body }));
+      expect(vi.mocked(backend.debugLog)).toHaveBeenCalledWith(
+        expect.stringContaining(`handleRefreshArtwork: the refresh failed: ${String(error)}`),
       );
     });
   });

@@ -5,10 +5,10 @@ platforms, listing collections, the per-unit work-queue construction, and a
 platform unit's incremental/full ROM pagination loop. A collection unit's ROMs
 are :class:`~services.library.collection_fetcher.CollectionFetcher`'s. Settings reads/writes about which
 platforms/collections are enabled live here too, since they shape the
-fetch query. Anything that transforms fetched ROMs into Steam-shortcut
-shape belongs on the façade or downstream sub-services; this file
-stops at "we now have the ROM list". The metadata-cache is stamped
-elsewhere (per applied unit) so a fetch never mutates the cache.
+fetch query. Nothing here turns fetched ROMs into Steam-shortcut shape:
+this file stops at "we now have the ROM list".
+The metadata-cache is stamped elsewhere (per applied unit) so a fetch
+never mutates the cache.
 """
 
 from __future__ import annotations
@@ -25,8 +25,9 @@ from domain.fetch_generation import (
     count_rows_for_skip,
     hidden_without_a_listed_version,
 )
-from domain.platform_names import listed_fs_slug, listed_platform_folders, listed_platform_names
-from domain.platform_prefs import materialize_enabled_platforms, resolve_sync_enabled
+from domain.platform_listing import platform_entries, platform_entry_of
+from domain.platform_names import listed_platform_folders, listed_platform_names, platform_tab_name
+from domain.platform_prefs import platform_sync_enabled, stored_switches, switches_as_read, switches_kept_by_id
 from domain.platform_skip import probe_verdict, stamp_can_match
 from domain.platform_sync_state import stamp_for_skip
 from domain.skip_prediction import (
@@ -39,14 +40,15 @@ from domain.sync_diff import ExactAnswers
 from domain.sync_state import SyncCancelled
 from domain.virtual_collection_id import virtual_types_to_list
 from domain.work_unit import WorkUnit, collection_units
-from lib.errors import Refused, RommNotFoundError
+from lib.errors import Refused, RommNotFoundError, RommPlatformListingUnreadable
 from lib.romm_paging import LIST_PAGE_SIZE
 from services.library._fetch_pages import emit_fetch_page_progress, raise_if_cancelling
 
 if TYPE_CHECKING:
     import logging
-    from collections.abc import Callable, Collection
+    from collections.abc import Callable, Collection, Mapping
 
+    from domain.platform_listing import PlatformEntry
     from domain.platform_sync_state import PlatformSyncState
     from domain.sync_diff import RomAnswer
     from services.library._fetch_pages import EmitProgressFn
@@ -56,6 +58,7 @@ if TYPE_CHECKING:
         DebugLogger,
         ListingRefiler,
         ListingReplacer,
+        PlatformSwitchesWriter,
         RommLibraryApi,
         SettingsPersister,
         UnitOfWorkFactory,
@@ -130,8 +133,9 @@ class LibraryFetcherConfig:
     to surface long paginated fetches to the frontend, and the
     ``LocalLibraryReader`` peer the collections listing asks which ROMs
     the sync's collection filing resolves to a shortcut, the refiling
-    each of its reads of RomM's platform listing is handed to, and the
-    platform system the sync's listing is kept by.
+    each of its reads of RomM's platform listing is handed to, the
+    platform system the sync's listing is kept by, and the writer of the
+    per-platform sync toggles.
     """
 
     romm_api: RommLibraryApi
@@ -146,6 +150,26 @@ class LibraryFetcherConfig:
     local_library_reader: LocalLibraryReader
     refiling: ListingRefiler
     platform_listing: ListingReplacer
+    platform_switches: PlatformSwitchesWriter
+
+
+def _platform_unit(entry: PlatformEntry, names: Mapping[str, str]) -> WorkUnit:
+    """The work unit of one switched-on platform, named as the Platforms tab names it (#2761 D2, D3).
+
+    A switched-on platform has an ``fs_slug``, and none of those is listed
+    without an id (``RommApiAdapter.list_platforms``); one that is all the same
+    fails the listing rather than being left out (#2761 D4).
+    """
+    if entry.platform_id is None or entry.fs_slug is None:
+        raise RommPlatformListingUnreadable(f"platform {entry.fs_slug or entry.slug} has no usable id")
+    return WorkUnit(
+        type="platform",
+        id=entry.platform_id,
+        name=platform_tab_name(names, entry.fs_slug, entry.slug),
+        slug=entry.slug or "",
+        rom_count=entry.rom_count,
+        platform_folder=entry.fs_slug,
+    )
 
 
 class LibraryFetcher:
@@ -164,70 +188,71 @@ class LibraryFetcher:
         self._local_library_reader = config.local_library_reader
         self._refiling = config.refiling
         self._platform_listing = config.platform_listing
+        self._platform_switches = config.platform_switches
 
     # ── Platform metadata use cases ──────────────────────────────
 
     async def _read_listing(self) -> list[dict[str, Any]]:
-        """RomM's platform listing, handed to the refiling once read (#2452 D6, D7)."""
+        """RomM's platform listing, handed to the refiling once read (#2452 D6, D7, D8)."""
         platforms = await self._loop.run_in_executor(None, self._romm_api.list_platforms)
         await self._loop.run_in_executor(None, self._refiling.do_refile, platforms)
         return platforms
 
     async def get_platforms(self):
         platforms = await self._read_listing()
+        switches = switches_as_read(stored_switches(self._settings), switches_kept_by_id(self._settings), platforms)
 
-        # Only platforms with ROMs are shown (and thus toggleable), so the
-        # materialized map covers exactly the set the user can act on.
-        shown_ids = [str(p["id"]) for p in platforms if p.get("rom_count", 0) > 0]
-
-        # Self-heal the empty-map sentinel into an explicit all-True map at the
-        # first read with a live platform list, so every later single-key
-        # ``save_platform_sync`` write is a partial update of a complete map —
-        # a one-platform toggle can never again be misread as "rest disabled"
-        # (#1007). Idempotent: only fires while the map is the empty sentinel.
-        enabled = self._settings.get("enabled_platforms", {})
-        materialized = materialize_enabled_platforms(enabled, shown_ids)
-        if materialized is not None:
-            self._settings["enabled_platforms"] = materialized
-            self._settings_persister.save_settings()
-            enabled = materialized
-
-        # One row per platform, by its fs_slug, named as its Steam collection is (#2452 D1, D2).
+        # One row per platform, by its fs_slug, named as its Steam collection is (#2452 D1, D2, #2761 D3).
+        # A rom_count that is no number is unknown, and the row is shown without one (#2761 D5).
         names = listed_platform_names(platforms)
-        result = []
-        for p in platforms:
-            rom_count = p.get("rom_count", 0)
-            fs_slug = listed_fs_slug(p)
-            if rom_count == 0 or fs_slug is None:
-                continue
-            pid = str(p["id"])
-            entry = {
-                "id": p["id"],
-                "name": names.get(fs_slug, p.get("name", "")),
-                "slug": p.get("slug", ""),
+        result = [
+            {
+                "id": entry.platform_id,
+                "name": platform_tab_name(names, fs_slug, entry.slug),
+                "slug": entry.slug or "",
                 "fs_slug": fs_slug,
-                "rom_count": rom_count,
-                "sync_enabled": resolve_sync_enabled(enabled, pid),
+                "rom_count": entry.rom_count,
+                "sync_enabled": platform_sync_enabled(switches, fs_slug),
             }
-            result.append(entry)
+            for entry in platform_entries(platforms)
+            if (fs_slug := entry.fs_slug) is not None and entry.rom_count != 0
+        ]
         return {"success": True, "platforms": result}
 
-    def save_platform_sync(self, platform_id, enabled):
-        pid = str(platform_id)
-        self._settings["enabled_platforms"][pid] = bool(enabled)
-        self._settings_persister.save_settings()
+    async def save_platform_sync(self, platform_folder: str, enabled: bool):
+        """Switch the platform kept in *platform_folder* on or off; every other toggle stays as it is."""
+        await self._write_switches(lambda switches: {**switches, platform_folder: enabled})
         return {"success": True}
 
-    async def set_all_platforms_sync(self, enabled):
-        enabled = bool(enabled)
+    async def set_all_platforms_sync(self, enabled: bool):
+        """Switch every listed platform with an ``fs_slug`` on or off, in place of every toggle kept before."""
         platforms = await self._read_listing()
-
-        ep = {}
-        for p in platforms:
-            ep[str(p["id"])] = enabled
-        self._settings["enabled_platforms"] = ep
-        self._settings_persister.save_settings()
+        switches = dict.fromkeys(listed_platform_folders(platforms), enabled)
+        await self._write_switches(lambda _current: switches)
         return {"success": True}
+
+    async def _write_switches(self, build: Callable[[Mapping[str, Any]], dict[str, Any]]) -> None:
+        """Have the toggles writer put *build*'s map in place, in an executor thread, and wait for it.
+
+        A write whose call is cancelled still runs to its end, and how it ended
+        is then logged here.
+        """
+        write = self._loop.run_in_executor(None, self._platform_switches.replace, build)
+        try:
+            await asyncio.wait([write])
+        except asyncio.CancelledError:
+            write.add_done_callback(self._log_an_orphaned_write)
+            raise
+        write.result()
+
+    def _log_an_orphaned_write(self, write: asyncio.Future[None]) -> None:
+        failure = None if write.cancelled() else write.exception()
+        if failure is not None:
+            self._logger.error(
+                f"Saving the per-platform sync toggles failed after the call that asked for it ended: {failure}"
+            )
+        else:
+            self._logger.info("Saved the per-platform sync toggles after the call that asked for it ended")
 
     # ── Collection metadata use cases ────────────────────────────
 
@@ -302,7 +327,7 @@ class LibraryFetcher:
         if kind not in ("standard", "smart", "virtual"):
             raise Refused("invalid_kind", f"Invalid collection kind: {kind}")
         buckets = self._get_enabled_collections_buckets()
-        buckets[kind][str(collection_id)] = bool(enabled)
+        buckets[kind][str(collection_id)] = enabled
         self._settings["enabled_collections"] = buckets
         self._settings_persister.save_settings()
         return {"success": True}
@@ -325,7 +350,7 @@ class LibraryFetcher:
             return {"success": True}
         buckets = self._get_enabled_collections_buckets()
         for cid in collection_ids:
-            buckets[kind][str(cid)] = bool(enabled)
+            buckets[kind][str(cid)] = enabled
         self._settings["enabled_collections"] = buckets
         self._settings_persister.save_settings()
         return {"success": True}
@@ -351,7 +376,7 @@ class LibraryFetcher:
     # ── ROM fetch pipeline ───────────────────────────────────────
 
     async def _fetch_enabled_platforms(self) -> tuple[list[dict[str, Any]], tuple[int, ...]]:
-        """Fetch and filter platforms by enabled_platforms setting, keeping every listed platform's ids.
+        """Fetch and filter platforms by their sync toggles, keeping every listed platform's ids.
 
         Answers ``(enabled, unwalked_ids)``: the platforms this run syncs, and
         the id of every listed platform it does not. Every listed platform's
@@ -362,18 +387,23 @@ class LibraryFetcher:
         self._sync_state.run_listed_platform_names = listed_platform_names(listed)
         await self._loop.run_in_executor(None, self._platform_listing.replace_listing, listed)
 
-        # Empty map = "all platforms enabled" (the safety floor for a user who
-        # syncs without ever opening the Platforms page). ``get_platforms``
-        # materializes the full map on first view, so a partial map here always
-        # reflects explicit per-platform choices, never the sentinel (#1007).
-        enabled = self._settings.get("enabled_platforms", {})
-        self._logger.info(f"Platform filter: {len(enabled)} prefs saved, no_prefs={not enabled}")
-        self._logger.info(f"Enabled platforms: {[k for k, v in enabled.items() if v]}")
-        platforms = [p for p in listed if resolve_sync_enabled(enabled, str(p["id"]))]
-        self._logger.info(f"Syncing {len(platforms)} platforms: {[p['name'] for p in platforms]}")
-        synced_ids = {int(p["id"]) for p in platforms}
-        left_off_ids = tuple(int(p["id"]) for p in listed if int(p["id"]) not in synced_ids)
-        return platforms, left_off_ids
+        by_id = switches_kept_by_id(self._settings)
+        if by_id is not None:
+            self._logger.warning("The per-platform sync toggles kept by RomM's platform ids have not moved; read by id")
+        switches = switches_as_read(stored_switches(self._settings), by_id, listed)
+        names = self._sync_state.run_listed_platform_names
+        read = list(zip(listed, platform_entries(listed), strict=True))
+        synced = [(p, entry) for p, entry in read if platform_sync_enabled(switches, entry.fs_slug)]
+        self._logger.info(
+            f"Syncing {len(synced)} platforms: {[platform_tab_name(names, e.fs_slug, e.slug) for _p, e in synced]}"
+        )
+        synced_ids = {entry.platform_id for _p, entry in synced}
+        left_off_ids = tuple(
+            platform_id
+            for _p, entry in read
+            if (platform_id := entry.platform_id) is not None and platform_id not in synced_ids
+        )
+        return [p for p, _entry in synced], left_off_ids
 
     def _check_cancelling(self):
         """Raise SyncCancelled if sync is being cancelled."""
@@ -404,17 +434,8 @@ class LibraryFetcher:
         # Asked once per run, and the run's only source of what is hidden (#2502 D2).
         hidden = await self._loop.run_in_executor(None, self._romm_api.read_hidden_rom_ids)
         self._sync_state.run_hidden_rom_ids = hidden
-        platform_units = [
-            WorkUnit(
-                type="platform",
-                id=int(platform["id"]),
-                name=platform.get("name", platform.get("display_name", "Unknown")),
-                slug=platform.get("slug", ""),
-                rom_count=int(platform.get("rom_count", 0)),
-                platform_folder=listed_fs_slug(platform) or "",
-            )
-            for platform in platforms
-        ]
+        names = self._sync_state.run_listed_platform_names
+        platform_units = [_platform_unit(platform_entry_of(platform), names) for platform in platforms]
         units.extend(await self._attach_plan_estimates(platform_units))
 
         buckets = self._get_enabled_collections_buckets()
@@ -691,9 +712,17 @@ class LibraryFetcher:
                     if stamp is not None and all_rows
                     else None
                 )
-                new_shortcuts = new_shortcut_count(
-                    ((rom.sibling_group_key, rom.shortcut_app_id is not None) for rom in all_rows),
-                    unit_rom_count=unit.rom_count,
+                # Without RomM's count no create estimate is sent (#2761 D5); the
+                # plan then weighs the platform at its collapsed count where one
+                # is known, else at 0, which reads short — the exception
+                # docs/architecture/backend-architecture.md names beside the rule.
+                new_shortcuts = (
+                    None
+                    if unit.rom_count is None
+                    else new_shortcut_count(
+                        ((rom.sibling_group_key, rom.shortcut_app_id is not None) for rom in all_rows),
+                        unit_rom_count=unit.rom_count,
+                    )
                 )
                 estimates[unit.platform_folder] = _PlanEstimate(predicted, collapsed, bound_count, new_shortcuts)
         return estimates
@@ -775,7 +804,7 @@ class LibraryFetcher:
     def _decorate_reconstructed(
         roms: list[dict[str, Any]], platform_name: str, platform_slug: str, platform_id: int
     ) -> list[dict[str, Any]]:
-        """Stamp the live platform display name/slug/id onto reconstructed ROM dicts.
+        """Stamp the unit's platform name/slug/id onto reconstructed ROM dicts.
 
         ``platform_id`` is the unit's own platform id (every reconstructed row is
         this one platform's), stamped so a reconstructed dict is shaped like a live
@@ -786,7 +815,6 @@ class LibraryFetcher:
         for rom in roms:
             rom["platform_name"] = platform_name
             rom["platform_slug"] = platform_slug
-            rom["platform_display_name"] = platform_name
             rom["platform_id"] = platform_id
         return roms
 
@@ -940,7 +968,8 @@ class LibraryFetcher:
         unit_roms: list[dict[str, Any]] = []
         offset = 0
         limit = LIST_PAGE_SIZE
-        total_pages = (unit.rom_count + limit - 1) // limit if unit.rom_count else 0
+        planned = unit.planned_count()
+        total_pages = (planned + limit - 1) // limit if planned else 0
         page_num = 0
         while True:
             self._check_cancelling()

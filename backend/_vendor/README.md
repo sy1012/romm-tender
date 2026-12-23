@@ -5,7 +5,7 @@ pinned by the provenance below, excluded from our own linters and gates, and red
 each copy keeps its upstream licence (inside the package directory, or beside it as `<package>.LICENSE` where the copy
 is pinned against upstream's own file manifest). That, and not any one import mechanism, is what puts something here;
 keeping the copies under one root is what lets a single set of exclusions cover them all. See the `_vendor/` rules in
-[`CLAUDE.md`](../../CLAUDE.md).
+[`.claude/rules/vendored-assets.md`](../../.claude/rules/vendored-assets.md).
 
 Everything here today is a third-party runtime dependency, imported as `from _vendor import <package>` — the zstd
 backport alone by its dotted name through `importlib` ([backports](#backports)) — and only adapters import `_vendor.*`.
@@ -52,17 +52,15 @@ The [emu-atlas](https://github.com/danielcopper/emu-atlas) resolver — the conf
 extracted from this plugin.
 
 - **Upstream:** <https://github.com/danielcopper/emu-atlas>, through the fork <https://github.com/sy1012/emu-atlas>
-- **Version:** 0.34.0+tender.9 — the fork's branch `tender` at commit `a97fb7d5a2d1ea2d0dfd853480edc54c87d3bdfe`, which
-  is upstream's release `v0.34.0` (commit `d73f9f9`) plus the Dolphin disc reading, the save-unit statement
-  (`FileGroup.unit`), the standalone Eden AppImage installation, its extra-content folders, PPSSPP's per-game save
-  folders, Azahar's per-title save and extdata folders, RPCS3's per-game save folders and its package installer, Cemu's
-  per-title save folders and PCSX2's per-game folder-card saves. The fork publishes no release, so the wheel
-  `emu_atlas-0.34.0+tender.9-py3-none-any.whl` and the vectors tarball are built here from that commit
-  (`uv build
-  --wheel`; the tarball sorted, owner and mtime zeroed) and `atlas.SHA256SUMS` is the release-shaped
-  manifest written over them — the same lines upstream's release manifest carries, so the gate reads it the same way.
-  What it proves is that nobody has edited the copy since it was built from that commit, not that a third party
-  published it.
+- **Version:** 0.36.0+tender.1 — the fork's commit `33f220ef25bfaf9e6bef145a9c1dc3d1e2474105`, which is upstream's
+  release `v0.36.0` plus the Dolphin disc reading, the save-unit statement (`FileGroup.unit`), the standalone Eden
+  AppImage installation, its extra-content folders, PPSSPP's per-game save folders, Azahar's per-title save and extdata
+  folders, RPCS3's per-game save folders and its package installer, Cemu's per-title save folders and PCSX2's per-game
+  folder-card saves. The fork publishes no release, so the wheel `emu_atlas-0.36.0+tender.1-py3-none-any.whl` and the
+  vectors tarball are built here from that commit (`uv build --wheel`; the tarball sorted, owner and mtime zeroed) and
+  [`atlas.SHA256SUMS`](atlas.SHA256SUMS) is the release-shaped manifest written over them — the same lines upstream's
+  release manifest carries, so the gate reads it the same way. What it proves is that nobody has edited the copy since
+  it was built from that commit, not that a third party published it.
 - **License:** MIT — see [`atlas.LICENSE`](atlas.LICENSE)
 - **Local patches:** none. Upstream made the package relocatable in
   [emu-atlas#327](https://github.com/danielcopper/emu-atlas/issues/327) — no absolute self-imports, no `files("atlas")`
@@ -83,7 +81,7 @@ proven to resolve and not merely to hash correctly even if every adapter ever st
 ### How to update atlas
 
 **From the fork (today's source).** Commit and push the change on the fork's `tender` branch, bumping its version to the
-next local label (`0.34.0+tender.<n>` in `pyproject.toml` and `atlas/__init__.py`), then build from that commit:
+next local label (`0.36.0+tender.<n>` in `pyproject.toml` and `atlas/__init__.py`), then build from that commit:
 
 1. Check the commit out into a scratch worktree and build the wheel there: `uv build --wheel -o <dist>`.
 2. Pack the commit's `vectors/` folder as `emu-atlas-vectors-v<version>.tar.gz`, entries sorted, owner, group and mtime
@@ -302,11 +300,12 @@ apply to a path handed over explicitly. That is how a formatter reaches a vendor
   puts every future vendored package back in the same position, silently. It also stops the hook formatting and linting
   `./scripts`, which the same `extend-exclude` already asked for and CI already did; the hook was the last thing
   checking those files.
-- **Markdown — still open, and nothing needs it yet.** `deno fmt` (`deno.json` includes `**/*.md`), `markdownlint-cli2`
-  (the `lint:md` mise task) and `scripts/check_markdown_links.py` (which walks `git ls-files '*.md'`) all reach tracked
-  markdown under `_vendor/`, and the hook reformats staged `.md` too. The emu-atlas wheel ships no markdown, so there is
-  nothing to exclude today — but the next vendored package may, and reformatted prose breaks byte-identity exactly like
-  reformatted code.
+- **Markdown.** `deno fmt` (`deno.json` includes `**/*.md`), `markdownlint-cli2` (the `lint:md` mise task and its CI
+  job) and the hook, which reformats staged `.md` through `deno fmt`, would all reach tracked markdown under `_vendor/`,
+  and reformatted prose breaks byte-identity exactly like reformatted code. The emu-atlas wheel ships one such file
+  (`atlas/data/SOURCES.md`), so `backend/_vendor/atlas/` is excluded in `deno.json`, in `lint:md` and in the CI job; a
+  package vendored later with markdown of its own joins it there. This README beside the trees stays checked.
+  `scripts/check_markdown_links.py` still reads the tree's markdown, which links nowhere local.
 
 **The trap is not limited to vendored trees.** Any directory a _different_ formatter owns is exposed the same way, and
 there it costs a whole tree rather than one file: the markdown formatter is configured for `**/*.md`, but handed `src/`

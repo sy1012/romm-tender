@@ -338,7 +338,7 @@ class TestASlotSwitchSetsTheUnitAside:
         def back_up_save_file(*_args: object, **_kwargs: object) -> bool:
             raise PermissionError(".romm-backup is read-only")
 
-        monkeypatch.setattr(svc._save_backup, "back_up_save_file", back_up_save_file)
+        monkeypatch.setattr(svc._slot_switcher._save_backup, "back_up_save_file", back_up_save_file)
 
         with pytest.raises(Refused):
             await svc.switch_slot(42, "empty")

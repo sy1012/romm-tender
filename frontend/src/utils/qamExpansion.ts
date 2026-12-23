@@ -1,17 +1,19 @@
 /**
- * The levers that widen Tender's Quick Access Menu panel from 348 px to
+ * The two levers that widen Tender's Quick Access Menu panel from 348 px to
  * 854 px, and the paths that clear them again.
  *
  * Steam ships no API for either. Both are internals with no compatibility
  * promise, measured on the device rather than read from documentation; the
  * decision to use them, and what it rests on, is
- * `docs/adr/0029-wide-qam-pages-drive-steams-friends-expansion.md`, amended by
- * `docs/adr/0045-a-wide-page-sets-steams-expanded-class-itself.md`.
+ * `docs/adr/0029-wide-qam-pages-drive-steams-friends-expansion.md`; how the
+ * first one reaches the panel's width is `docs/architecture/qam-panel.md`,
+ * "Two widths".
  *
  * The flag the first lever sets is Steam's own and global, so whoever sets it
- * clears it: a wide page that leaks it leaves Steam's QAM expanded until the
- * Friends tab toggles it back. `useWideQamPanel` covers the three paths a
- * mounted page can observe.
+ * clears it: a wide page that leaks it leaves the QAM expanded on whichever tab
+ * is active, through the wrapper, until a change to any QAM tab but Friends
+ * clears it. `useWideQamPanel` covers the three paths a mounted page can
+ * observe.
  *
  * The injected sheet carries two rules that are not about width: a focus
  * outline for a DISABLED button, which Steam's own stylesheet omits, and a
@@ -22,9 +24,12 @@
  */
 
 import { useEffect, type RefObject } from "react";
-import { findSP, quickAccessMenuClasses } from "./deckyUiInternals";
+import { quickAccessMenuClasses } from "./deckyUiInternals";
 import { setOwningQamTabActive } from "./owningQamTab";
+import { installQamWidthPatch } from "./installQamWidthPatch";
+import { tryQamWidthInstall } from "./qamWidthPatch";
 import { useQuickAccessVisible } from "./quickAccessVisible";
+import { classInUse } from "./steamScopes";
 
 /** Marker class on a wide page's root, matched by the injected `:has()` rule. */
 export const WIDE_ROOT_CLASS = "romm-wide-qam-root";
@@ -42,9 +47,9 @@ const WIDE_PANEL_STYLE_ID = "romm-wide-qam-styles";
 // key produces has not been measured, and nothing here needs it to be.
 const PANEL_ID_SELECTOR = '[id^="quickaccess_content_"]';
 
-const TAB_PANEL_SELECTOR = quickAccessMenuClasses?.TabGroupPanel
-  ? `.${quickAccessMenuClasses.TabGroupPanel}`
-  : PANEL_ID_SELECTOR;
+const TAB_PANEL_CLASS = classInUse(quickAccessMenuClasses?.TabGroupPanel);
+const TAB_PANEL_SELECTOR = TAB_PANEL_CLASS === undefined ? PANEL_ID_SELECTOR : `.${TAB_PANEL_CLASS}`;
+const ACTIVE_TAB_CLASS = classInUse(quickAccessMenuClasses?.ActiveTab);
 
 // Steam caps every tab's content panel at 300 px and lifts it only for its own
 // Friends panel (ADR-0029). The cap is on the panel element itself: with these
@@ -66,12 +71,12 @@ const TAB_PANEL_SELECTOR = quickAccessMenuClasses?.TabGroupPanel
 // is Steam's other focus form, taken verbatim from the one it uses where a fill
 // will not read (`outline: outset #fff 2px` on `button.DialogButton.gpfocus`
 // inside the QR login's `Overlay` and `Box`, the class map that also names
-// `LoginQR`; `steamui/css/sp.css`), and it is scoped to a wide page of ours.
+// `LoginQR`), and it is scoped to a wide page of ours.
 //
 // **The third rule overrides Steam's own styling, deliberately. It is not a
 // defect fix, and Steam's rule is not wrong** — it is simply applied to a box
 // that is ours. Steam's tabbed page gives its content scroller a
-// `padding-bottom: 40px` (its `TabContentsScroll` class, `steamui/css/sp.css`).
+// `padding-bottom: 40px` (its `TabContentsScroll` class).
 // That scroller sits INSIDE the body `WidePage` measured and handed the tab as
 // its height, so on a tabbed page 40 px of a height the frame sized to the
 // panel go to a reserve nothing of ours asked for — and the reader meets a band
@@ -116,52 +121,10 @@ ${TAB_PANEL_SELECTOR}:has(.${WIDE_ROOT_CLASS}) > * { max-width: none; }
 // page still on screen has no path back to wide short of a QAM tab switch.
 let injectedStyle: HTMLStyleElement | null = null;
 
-// Undoes the Expanded class Tender put on Steam's QAM placeholder; null while
-// Tender holds none. Module state for the same one-wide-page reason as above.
-let releasePlaceholder: (() => void) | null = null;
-
 /**
- * Put Steam's own `Expanded` class on the QAM's `ViewPlaceholder` in Steam's
- * main window, which slides the Quick Access view to full width: the one thing
- * the message no longer does on its own, because Steam now honours the flag
- * only while its Friends tab is the active one (`steamui/sp.js`,
- * `qamFriendsExpanded&&…==Friends`; docs/architecture/qam-panel.md, "Two
- * widths").
- *
- * Steam's render owns that element's classes and rewrites them whenever what
- * it computes changes, so the class is put back while held. A class Steam put
- * there itself is not Tender's to hold or to take away.
- */
-function holdPlaceholderExpanded(): (() => void) | null {
-  // `@decky/ui` types the map as a closed record that has no `Expanded`, but
-  // Steam's module carries it beside `ViewPlaceholder`, `TabGroupPanel` and
-  // `ActiveTab` (read live from Steam's webpack registry).
-  const classes = quickAccessMenuClasses as Partial<Record<string, string>> | undefined;
-  const placeholderClass = classes?.ViewPlaceholder;
-  const expandedClass = classes?.Expanded;
-  if (!placeholderClass || !expandedClass) return null;
-  const placeholder = findSP()?.document.querySelector(`.${placeholderClass}`);
-  const view = placeholder?.ownerDocument.defaultView;
-  if (!placeholder || !view || placeholder.classList.contains(expandedClass)) return null;
-
-  placeholder.classList.add(expandedClass);
-  const observer = new view.MutationObserver(() => {
-    if (!placeholder.classList.contains(expandedClass)) placeholder.classList.add(expandedClass);
-  });
-  observer.observe(placeholder, { attributes: true, attributeFilter: ["class"] });
-  return () => {
-    observer.disconnect();
-    placeholder.classList.remove(expandedClass);
-  };
-}
-
-/**
- * Drive Steam's Friends-tab expansion. The FriendsUI store listens for `message`
- * events on the window the panel's code runs in and flips one MobX observable.
- * Steam turns that observable into the placeholder's `Expanded` class only while
- * its Friends tab is the active one, which is why {@link holdPlaceholderExpanded}
- * sets the class as well; the message is still what keeps Steam's own reading of
- * the flag in step with the panel's width.
+ * Drive Steam's Friends-tab expansion: post the message Steam's FriendsUI store
+ * sets or clears `qamFriendsExpanded` from. What that flag does to the panel's
+ * width is `docs/architecture/qam-panel.md`, "Two widths".
  *
  * The target origin is `window.origin`: it addresses the message to the one
  * window meant to receive it, and always matches, so the message is always
@@ -183,15 +146,13 @@ function collapseWidePanel(): void {
   if (!style) return;
   injectedStyle = null;
   style.remove();
-  releasePlaceholder?.();
-  releasePlaceholder = null;
   setQamExpanded(false);
 }
 
 function expandWidePanel(root: HTMLElement): void {
   if (injectedStyle) return;
+  tryQamWidthInstall(installQamWidthPatch);
   setQamExpanded(true);
-  releasePlaceholder = holdPlaceholderExpanded();
   const doc = root.ownerDocument;
   const style = doc.createElement("style");
   style.id = WIDE_PANEL_STYLE_ID;
@@ -225,14 +186,13 @@ export function useWideQamPanel(rootRef: RefObject<HTMLElement | null>): void {
     const root = rootRef.current;
     if (!qamVisible || !root) return;
 
-    const activeTabClass = quickAccessMenuClasses?.ActiveTab;
     const panelParent = root.closest(PANEL_ID_SELECTOR)?.parentElement;
 
-    // True while the question cannot be asked — no panel around us, or a probe
-    // that came back undefined so there is no class name to look for. The other
+    // True while the question cannot be asked — no panel around us, or no class
+    // name the running client uses to look for. The other
     // default would make every wide page permanently narrow; this one costs a
     // leaked expansion the QAM-close and unmount paths still clear.
-    const owningTabActive = () => !activeTabClass || !panelParent || panelParent.classList.contains(activeTabClass);
+    const owningTabActive = () => !ACTIVE_TAB_CLASS || !panelParent || panelParent.classList.contains(ACTIVE_TAB_CLASS);
 
     const syncPanelWidth = () => {
       const active = owningTabActive();
@@ -246,7 +206,7 @@ export function useWideQamPanel(rootRef: RefObject<HTMLElement | null>): void {
     // observer is the only thing that sees it.
     let observer: MutationObserver | null = null;
     const panelView = panelParent?.ownerDocument.defaultView;
-    if (activeTabClass && panelParent && panelView) {
+    if (ACTIVE_TAB_CLASS && panelParent && panelView) {
       // The view's own constructor, not this module's. Whether a cross-realm
       // observer would deliver here is not established either way — unlike an
       // `instanceof`, which is measurably false — and taking it from the node

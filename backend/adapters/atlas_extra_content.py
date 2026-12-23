@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
     from adapters.emulator_sources import EmulatorSourcesAdapter
     from domain.emulator_sources import SourcesReading
+    from domain.platform_system import SystemArgument
 
 # Notes the answer's own fields already say: an entry whose reading is not
 # stated answers ``loads_from_folders`` null, and a game's folder outside every
@@ -70,7 +71,7 @@ class AtlasExtraContentAdapter:
 
     def extra_content_folders(
         self,
-        system: str,
+        system: SystemArgument,
         *,
         label: str | None,
         content_path: str | None,

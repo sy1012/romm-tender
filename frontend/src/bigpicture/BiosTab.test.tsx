@@ -17,8 +17,8 @@ import { biosColorForLevel } from "../utils/biosColor";
 import type { BiosFileStatus, BiosStatus, CoreInfo, MissingConfiguredImage } from "../types";
 import { coreInfo as coreInfoFixture } from "../test-utils/coreFixtures";
 
-// The game page's tabs reach Steam's tabbed page through this module, a webpack
-// probe with no answer under happy-dom.
+// The game page's tabs reach Steam's tabbed page through this module, a search of
+// Steam's modules with no answer under happy-dom.
 vi.mock("../utils/deckyUiInternals", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/deckyUiInternals")>()),
   Tabs: (await import("../test-utils/steamTabs")).StubTabs,
@@ -52,6 +52,8 @@ const coreInfo: CoreInfo = coreInfoFixture({
 // with no `required_count` it would be unreachable — a zero required count
 // always computes "ok".
 const biosStatus: BiosStatus = {
+  platform_system: null,
+  emulator_source: null,
   needs_bios: true,
   server_count: 1,
   local_count: 0,
@@ -100,6 +102,8 @@ describe("BiosTab", () => {
 
   it("draws the answer that no BIOS is needed like any other: a green sentence, the selector and the list", () => {
     const noneNeeded: BiosStatus = {
+      platform_system: null,
+      emulator_source: null,
       needs_bios: false,
       server_count: 0,
       local_count: 0,
@@ -151,7 +155,7 @@ describe("BiosTab", () => {
     // to the no-requirement sentence, whose counts would both be zero.
     const { container } = render(
       <BiosTabWithState
-        biosStatus={{ needs_bios: false, bios_status_unknown: true }}
+        biosStatus={{ platform_system: null, emulator_source: null, needs_bios: false, bios_status_unknown: true }}
         biosLevel="unknown"
         coreInfo={coreInfo}
       />,
@@ -164,7 +168,7 @@ describe("BiosTab", () => {
   it("gives no reason line where the answering source gives an emulator list", () => {
     const { container } = render(
       <BiosTabWithState
-        biosStatus={{ needs_bios: false, bios_status_unknown: true }}
+        biosStatus={{ platform_system: null, emulator_source: null, needs_bios: false, bios_status_unknown: true }}
         biosLevel="unknown"
         coreInfo={coreInfo}
       />,
@@ -175,14 +179,21 @@ describe("BiosTab", () => {
   it("says on a game page that the source has no system for the game's platform", () => {
     const { container } = render(
       <BiosTabWithState
-        biosStatus={{ needs_bios: false, bios_status_unknown: true }}
+        biosStatus={{ platform_system: null, emulator_source: null, needs_bios: false, bios_status_unknown: true }}
         biosLevel="unknown"
         coreInfo={{
           ...coreInfo,
           emulators: [],
           emulator_data_available: false,
           emulator_data_reason: "no_platform_system",
-          platform_system: { state: "no_system", source: "retrodeck", system: null, platform: "Commodore VIC-20" },
+          platform_system: {
+            state: "no_system",
+            source: "retrodeck",
+            systems: [],
+            platform: "Commodore VIC-20",
+            slug: "vic-20",
+            folder: "vic20",
+          },
         }}
       />,
     );
@@ -191,10 +202,84 @@ describe("BiosTab", () => {
     );
   });
 
+  it("says on a game page why a download stays in the store for a platform of several systems", () => {
+    const { container } = render(
+      <BiosTabWithState
+        biosStatus={{
+          platform_system: null,
+          emulator_source: null,
+          needs_bios: false,
+          bios_status_unknown: true,
+          store_only: "platform_systems_several",
+        }}
+        biosLevel="unknown"
+        coreInfo={{
+          ...coreInfo,
+          platform_system: {
+            state: "several",
+            source: "retrodeck",
+            systems: ["mark3", "mastersystem"],
+            platform: "Master System",
+            slug: "sms",
+            folder: "sms",
+          },
+        }}
+      />,
+    );
+    expect(container.querySelector('[data-testid="bios-store-only"]')?.textContent).toBe(
+      "RetroDECK has several systems for Master System (mark3, mastersystem). Downloads are kept in Tender's firmware store and linked into none of them.",
+    );
+  });
+
+  it("names the source the core read answered with where the BIOS answer names none", () => {
+    const { container } = render(
+      <BiosTabWithState
+        biosStatus={{
+          needs_bios: false,
+          bios_status_unknown: true,
+          store_only: "server_unreachable",
+          platform_system: null,
+          emulator_source: null,
+        }}
+        biosLevel="unknown"
+        coreInfo={{ ...coreInfo, emulator_source: { kind: "retrodeck", starts_games: true } }}
+      />,
+    );
+    expect(container.querySelector('[data-testid="bios-store-only"]')?.textContent).toBe(
+      "RomM cannot be reached, so Tender does not know this platform's system yet. Downloads are kept in Tender's firmware store and linked once the platform's system is known.",
+    );
+  });
+
+  it("words the store-only line from the BIOS answer's own platform system", () => {
+    const { container } = render(
+      <BiosTabWithState
+        biosStatus={{
+          needs_bios: false,
+          bios_status_unknown: true,
+          store_only: "no_platform_system",
+          emulator_source: { kind: "retrodeck", starts_games: true },
+          platform_system: {
+            state: "no_system",
+            source: "retrodeck",
+            systems: [],
+            platform: "PC-98",
+            slug: "pc-9800-series",
+            folder: "pc98",
+          },
+        }}
+        biosLevel="unknown"
+        coreInfo={{ ...coreInfo, platform_system: null }}
+      />,
+    );
+    expect(container.querySelector('[data-testid="bios-store-only"]')?.textContent).toBe(
+      "RetroDECK has no system for PC-98. Downloads are kept in Tender's firmware store and linked once it has one.",
+    );
+  });
+
   it("puts the reason line between the BIOS heading and the state", () => {
     const { container } = render(
       <BiosTabWithState
-        biosStatus={{ needs_bios: false, bios_status_unknown: true }}
+        biosStatus={{ platform_system: null, emulator_source: null, needs_bios: false, bios_status_unknown: true }}
         biosLevel="unknown"
         coreInfo={{
           ...coreInfo,
@@ -220,6 +305,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 20,
           local_count: 5,
@@ -242,6 +329,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 0,
           local_count: 0,
@@ -285,6 +374,8 @@ describe("BiosTab", () => {
       const { container } = render(
         <BiosTabWithState
           biosStatus={{
+            platform_system: null,
+            emulator_source: null,
             needs_bios: true,
             server_count: 20,
             local_count: 0,
@@ -315,6 +406,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 20,
           local_count: 0,
@@ -335,6 +428,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 0,
           local_count: 0,
@@ -358,6 +453,8 @@ describe("BiosTab", () => {
       const { container } = render(
         <BiosTabWithState
           biosStatus={{
+            platform_system: null,
+            emulator_source: null,
             needs_bios: true,
             server_count: 20,
             local_count: 1,
@@ -388,6 +485,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 3,
           local_count: 1,
@@ -419,6 +518,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 20,
           local_count: 1,
@@ -445,6 +546,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 20,
           local_count: 1,
@@ -473,6 +576,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 1,
           local_count: 0,
@@ -519,6 +624,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 2,
           local_count: 0,
@@ -593,6 +700,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           locating: "by-name",
           required_count: 1,
@@ -626,6 +735,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 0,
           local_count: 0,
@@ -679,6 +790,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 1,
           local_count: 0,
@@ -726,6 +839,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 1,
           local_count: 1,
@@ -768,6 +883,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 1,
           local_count: 0,
@@ -810,6 +927,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 0,
           local_count: 0,
@@ -858,6 +977,8 @@ describe("BiosTab", () => {
     const { container } = render(
       <BiosTabWithState
         biosStatus={{
+          platform_system: null,
+          emulator_source: null,
           needs_bios: true,
           server_count: 0,
           local_count: 0,
@@ -911,6 +1032,8 @@ describe("BiosTab", () => {
     });
 
     const statusWith = (files: BiosFileStatus[]): BiosStatus => ({
+      platform_system: null,
+      emulator_source: null,
       needs_bios: true,
       server_count: 20,
       local_count: 1,
@@ -1097,6 +1220,8 @@ describe("BiosTab", () => {
       option("scph5502.bin", "pal", false),
     ];
     const forTheGame = (state: "met" | "unmet", covered: string[], missing: string[], game: string[]): BiosStatus => ({
+      platform_system: null,
+      emulator_source: null,
       needs_bios: true,
       server_count: 3,
       local_count: 1,
@@ -1335,6 +1460,8 @@ describe("BiosTab", () => {
     // LRPS2 set to open a file its folder does not hold lists the folder
     // instead: a neutral line, and the row reads exactly as its verdict says.
     const folder = (stale: MissingConfiguredImage | null): BiosStatus => ({
+      platform_system: null,
+      emulator_source: null,
       needs_bios: true,
       server_count: 0,
       local_count: 0,
@@ -1428,6 +1555,8 @@ describe("BiosTab", () => {
     });
 
     const saturn = (): BiosStatus => ({
+      platform_system: null,
+      emulator_source: null,
       needs_bios: true,
       server_count: 1,
       local_count: 0,
@@ -1936,6 +2065,8 @@ describe("BiosTab", () => {
     });
     /** A download, a replace and a delete in one table, and a row with nothing to press. */
     const psx = (over: Partial<BiosStatus> = {}): BiosStatus => ({
+      platform_system: null,
+      emulator_source: null,
       needs_bios: true,
       server_count: 3,
       local_count: 0,
@@ -2197,6 +2328,62 @@ describe("BiosTab", () => {
       expect(backend.deletePlatformBios).toHaveBeenCalledWith("psx", "ps");
     });
 
+    it("ignores a second press on Replace…, Delete, or Delete downloads while its confirmed work is running", async () => {
+      let finishReplace!: (v: Awaited<ReturnType<typeof backend.replaceBiosFile>>) => void;
+      vi.mocked(backend.replaceBiosFile).mockReturnValueOnce(new Promise((r) => (finishReplace = r)));
+      let finishDeleteFile!: (v: Awaited<ReturnType<typeof backend.deleteBiosFile>>) => void;
+      vi.mocked(backend.deleteBiosFile).mockReturnValueOnce(new Promise((r) => (finishDeleteFile = r)));
+      let finishDeletePlatform!: (v: Awaited<ReturnType<typeof backend.deletePlatformBios>>) => void;
+      vi.mocked(backend.deletePlatformBios).mockReturnValueOnce(new Promise((r) => (finishDeletePlatform = r)));
+
+      const { container } = renderPsx();
+
+      vi.mocked(showModal).mockClear();
+      fireEvent.click(button(container, "Replace…") as HTMLElement);
+      expect(showModal).toHaveBeenCalledTimes(1);
+      await confirm();
+      vi.mocked(showModal).mockClear();
+      fireEvent.click(button(container, "Replace…") as HTMLElement);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(showModal).not.toHaveBeenCalled();
+      await act(async () => {
+        finishReplace({
+          success: true,
+          placed: 1,
+          left_in_place: 0,
+          removed: 0,
+          link_failures: [],
+          backup_path: "/data/backups/bios/x/scph5500.bin",
+        });
+      });
+
+      fireEvent.click(button(container, "Delete") as HTMLElement);
+      expect(showModal).toHaveBeenCalledTimes(1);
+      await confirm();
+      vi.mocked(showModal).mockClear();
+      fireEvent.click(button(container, "Delete") as HTMLElement);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(showModal).not.toHaveBeenCalled();
+      await act(async () => {
+        finishDeleteFile({ success: true, deleted_count: 1, message: "Deleted" });
+      });
+
+      fireEvent.click(button(container, "Delete downloads (2)") as HTMLElement);
+      expect(showModal).toHaveBeenCalledTimes(1);
+      await confirm();
+      vi.mocked(showModal).mockClear();
+      fireEvent.click(button(container, "Delete downloads (2)") as HTMLElement);
+      await new Promise((r) => setTimeout(r, 0));
+      expect(showModal).not.toHaveBeenCalled();
+      await act(async () => {
+        finishDeletePlatform({
+          success: true,
+          message: "Deleted 2 BIOS files",
+          deleted_count: 2,
+        } as Awaited<ReturnType<typeof backend.deletePlatformBios>>);
+      });
+    });
+
     it("withdraws the downloads while RomM's listing could not be read, and keeps the deletes", () => {
       const { container } = renderPsx(psx({ server_offline: true }));
       expect(button(container, "Download")).toBeUndefined();
@@ -2338,6 +2525,121 @@ describe("BiosTab", () => {
       dialogButton.mockRestore();
       expect(Object.keys(bulk).sort()).toEqual(["Delete downloads", "Download all", "Download required"]);
       for (const style of Object.values(bulk)) expect(style).toMatchObject({ width: "auto", flex: "0 1 auto" });
+    });
+
+    it("mutes the Failed label on a disabled sibling row or an offline bulk button while the notice lasts", async () => {
+      vi.useFakeTimers();
+      try {
+        const sharedLib: NonNullable<BiosFileStatus["library"]> = {
+          file_name: "psx-bios.bin",
+          firmware_id: 7,
+          platform_slug: "psx",
+          matched: "content",
+          md5: "aaa",
+          size: 512,
+          no_checksum: false,
+        };
+        const twoRows = psx({
+          files: [
+            psxFile("scph5501.bin", { fetch_for_required: true, library: sharedLib }),
+            psxFile("scph5501_alt.bin", {
+              declared_path: "sub/scph5501_alt.bin",
+              required_by_active: false,
+              wanted: "optional",
+              library: sharedLib,
+            }),
+          ],
+        });
+        vi.mocked(backend.downloadPlatformFirmwareFile).mockResolvedValueOnce({
+          success: false,
+          reason: "bios_download_failed",
+          message: "boom",
+        });
+        vi.mocked(backend.downloadRequiredFirmware).mockResolvedValueOnce({
+          success: false,
+          reason: "bios_download_failed",
+          message: "boom",
+        });
+        vi.mocked(backend.downloadAllFirmware).mockResolvedValueOnce({
+          success: false,
+          reason: "bios_download_failed",
+          message: "boom",
+        });
+
+        const { container, rerender } = render(
+          <BiosTabWithState
+            biosStatus={twoRows}
+            biosLevel="missing"
+            coreInfo={coreInfo}
+            platformName="PlayStation"
+            platformSlug="psx"
+            platformFolder="psx"
+            romId={42}
+          />,
+        );
+        const rows = [...container.querySelectorAll<HTMLElement>('[data-testid="bios-file-row"]')];
+        await act(async () => {
+          fireEvent.click(rows[0]!.querySelector("button")!);
+        });
+        expect(rows[0]!.querySelector("button span")?.textContent).toBe("Failed");
+        expect(rows[1]!.querySelector("button")?.textContent).toBe("Failed");
+        expect(rows[1]!.querySelector("button span")).toBeNull();
+
+        act(() => {
+          vi.advanceTimersByTime(2000);
+        });
+
+        await act(async () => {
+          fireEvent.click(button(container, "Download required for DuckStation (1)")!);
+        });
+        expect(button(container, "Failed")?.querySelector("span")?.textContent).toBe("Failed");
+        rerender(
+          <BiosTabWithState
+            biosStatus={{ ...twoRows, server_offline: true }}
+            biosLevel="missing"
+            coreInfo={coreInfo}
+            platformName="PlayStation"
+            platformSlug="psx"
+            platformFolder="psx"
+            romId={42}
+          />,
+        );
+        expect(button(container, "Failed")?.querySelector("span")).toBeNull();
+
+        act(() => {
+          vi.advanceTimersByTime(2000);
+        });
+        rerender(
+          <BiosTabWithState
+            biosStatus={twoRows}
+            biosLevel="missing"
+            coreInfo={coreInfo}
+            platformName="PlayStation"
+            platformSlug="psx"
+            platformFolder="psx"
+            romId={42}
+          />,
+        );
+
+        await act(async () => {
+          fireEvent.click(button(container, "Download all")!);
+        });
+        expect(button(container, "Failed")?.querySelector("span")?.textContent).toBe("Failed");
+        rerender(
+          <BiosTabWithState
+            biosStatus={{ ...twoRows, server_offline: true }}
+            biosLevel="missing"
+            coreInfo={coreInfo}
+            platformName="PlayStation"
+            platformSlug="psx"
+            platformFolder="psx"
+            romId={42}
+          />,
+        );
+        expect(button(container, "Failed")?.querySelector("span")).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

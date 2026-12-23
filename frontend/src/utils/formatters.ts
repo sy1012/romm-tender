@@ -20,6 +20,11 @@ export function formatLastPlayed(timestamp: number): string {
   return date.toLocaleDateString(undefined, { ...SHORT_DATE, year: "numeric" });
 }
 
+function normalizeUtcTimestamp(timestamp: string): string {
+  const iso = timestamp.replace(" ", "T");
+  return iso.endsWith("Z") || /[+-]\d{2}(?::?\d{2})?$/.test(iso) ? iso : `${iso}Z`;
+}
+
 /** Resolve the LAST PLAYED display, preferring our restored cross-device
  *  `last_played` (ISO-8601, from `reconcile_playtime` / native play sessions,
  *  #1294) over Steam's device-local `rt_last_time_played`. Steam synthesizes the
@@ -31,9 +36,7 @@ export function formatLastPlayed(timestamp: number): string {
  *  than as local time; the end times Tender records carry their offset. */
 export function resolveLastPlayed(restoredIso: string | null, steamUnixSeconds: number): string {
   if (restoredIso) {
-    const normalized =
-      restoredIso.endsWith("Z") || /[+-]\d{2}(?::?\d{2})?$/.test(restoredIso) ? restoredIso : `${restoredIso}Z`;
-    const ms = Date.parse(normalized);
+    const ms = Date.parse(normalizeUtcTimestamp(restoredIso));
     if (!Number.isNaN(ms)) return formatLastPlayed(Math.floor(ms / 1000));
   }
   return formatLastPlayed(steamUnixSeconds);
@@ -64,6 +67,18 @@ export function formatPlaytime(minutes: number): string {
   return `${hours}h ${remainingMin}m`;
 }
 
+/**
+ * A play total in the words of the cell on Steam's desktop game page (client 1792618285).
+ * One minute is singular here, where Steam's own reads "1 minutes".
+ */
+export function formatSteamPlaytime(minutes: number): string {
+  if (!minutes || minutes <= 0) return "";
+  if (minutes === 1) return "1 minute";
+  if (minutes < 120) return `${minutes} minutes`;
+  const hours = Math.round((minutes / 60) * 10) / 10;
+  return `${hours.toLocaleString(undefined, { maximumFractionDigits: 1 })} hours`;
+}
+
 export function formatTimestamp(iso: string | null): string {
   if (!iso) return "unknown";
   try {
@@ -74,32 +89,6 @@ export function formatTimestamp(iso: string | null): string {
       hour: "2-digit",
       minute: "2-digit",
       second: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
-}
-
-/**
- * Like {@link formatTimestamp}, but carrying the YEAR and dropping the seconds.
- *
- * A separate function rather than a change to its sibling: every other caller
- * shows a save or a sync from the last few minutes, where the year is noise and
- * the seconds tell two writes apart. This one exists for the opposite case — two
- * copies of a library whose only distinguishing marks are their size and their
- * date, and which can easily be a year apart. Without the year they read as the
- * same day.
- */
-export function formatTimestampWithYear(iso: string | null): string {
-  if (!iso) return "unknown";
-  try {
-    const d = new Date(iso);
-    return d.toLocaleString(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
     });
   } catch {
     return iso;
@@ -153,4 +142,25 @@ export function lastPathSegment(path: string): string {
 /** RomM's earned date, `YYYY-MM-DD HH:MM:SS`, without its seconds. */
 export function formatCheevoDate(dateStr: string): string {
   return dateStr.replace(/:\d{2}$/, "");
+}
+
+/**
+ * Format an unlock timestamp from RomM's `/api/users/me` `ra_progression`
+ * (RetroAchievements `API_GetGameInfoAndUserProgress` `DateEarned` /
+ * `DateEarnedHardcore`, `YYYY-MM-DD HH:MM:SS` in UTC, passed through by
+ * `backend/domain/achievements.py`) in the client's locale and time zone,
+ * falling back to {@link formatCheevoDate} when parsing fails.
+ */
+export function formatCheevoUnlockDate(dateStr: string): string {
+  const d = new Date(normalizeUtcTimestamp(dateStr));
+  if (!Number.isNaN(d.getTime())) {
+    return d.toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+  return formatCheevoDate(dateStr);
 }

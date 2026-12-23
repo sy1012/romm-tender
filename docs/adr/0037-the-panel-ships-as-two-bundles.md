@@ -1,8 +1,11 @@
+---
+status: accepted
+decided: 2026-09-17
+updated: 2026-12-22
+amended-by: [0052]
+---
+
 # The panel ships as two bundles
-
-## Status
-
-Accepted.
 
 ## Context
 

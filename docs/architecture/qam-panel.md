@@ -12,7 +12,8 @@ The structure below is the target decided in [#1809](https://github.com/danielco
 rebuilt one page at a time under [#1808](https://github.com/danielcopper/romm-tender/issues/1808). Where today's panel
 differs, the difference is stated; the PR that lands a page updates its row in the page table. The vocabulary — **QAM
 page**, **Main**, **wide page**, **list and detail**, **notice**, **home** — is defined in GLOSSARY.md and used here
-without restating it. The width mechanism's decision record is
+without restating it. Readings here that cite `steamui/sp.js` or `steamui/css/sp.css` were taken from Steam's webpack
+client, whose files those are; its current client has neither. The width mechanism's decision record is
 [ADR-0029](../adr/0029-wide-qam-pages-drive-steams-friends-expansion.md).
 
 ## Where the code lives
@@ -29,9 +30,11 @@ without restating it. The width mechanism's decision record is
 | `frontend/src/bigpicture/DataManagementPage.tsx`, `data/`, `RemovedGamesCleanup.tsx`, `CleanupList.tsx`, `cleanupPlan.ts` | Data Management — the inventory rows, their panes and the page's state; the cleanup dialog, its list and the prediction of what a run would do                      |
 | `frontend/src/bigpicture/DownloadQueue.tsx`                                                                               | Downloads                                                                                                                                                           |
 | `frontend/src/bigpicture/library/`                                                                                        | The Library tabs: `usePlatformsPage`, `PlatformsTab`, `PlatformDetail`; `useCollectionsPage`, `collectionKinds`, `CollectionsTab`, `CollectionsDetail`              |
-| `frontend/src/bigpicture/bios/`                                                                                           | The BIOS part a platform's pane and a game's BIOS tab both draw: `BiosFiles` (table, marks, legend, buttons), `useBiosActions` (the presses), `useBiosFocus`        |
-| `frontend/src/utils/deckyUiInternals.ts`                                                                                  | Honest typing for `@decky/ui` values that come from a webpack probe: the frame's class names, `Tabs`, `ScrollPanel`, the controller glyph                           |
-| `frontend/src/utils/qamExpansion.ts`                                                                                      | The panel's width: the expand and hide messages, the injected `max-width` rule, and the four paths that clear both                                                  |
+| `frontend/src/bigpicture/bios/`                                                                                           | The BIOS part a platform's pane and a game's BIOS tab both draw: `BiosFiles` (table, buttons) and `useBiosFocus`, with marks and presses in `frontend/src/utils/`   |
+| `frontend/src/utils/deckyUiInternals.ts`                                                                                  | Honest typing for `@decky/ui` values that a search may not find: the frame's class names, `Tabs`, `ScrollPanel`, the controller glyph                               |
+| `frontend/src/utils/qamExpansion.ts`                                                                                      | The panel's width: the expand and hide messages, the injected `max-width` rule and the four paths that clear both, and the call that installs the wrapper           |
+| `frontend/src/utils/qamWidthPatch.ts`                                                                                     | The wrapper on Steam's QAM host, the half decidable without Steam: the host, one render widened, the console lines                                                  |
+| `frontend/src/utils/installQamWidthPatch.ts`                                                                              | The wrapper's install, through Big Picture's document, the live fibers and `@decky/ui`'s `afterPatch`                                                               |
 | `frontend/src/bigpicture/layout/`                                                                                         | The wide-page frame: `WidePage` (the Back/title line, tabs, measured height, entry focus on a swap), `ScrollRegion`, `Columns`, `ListDetail`, `pane`                |
 | `frontend/src/utils/entryFocus.ts`                                                                                        | Which stop a body opens on, a page's declaration when that stop is not it, the rule for a body that swaps under the reader, and the `.focus()` + `gpfocus` pair     |
 | `frontend/src/utils/syncRunView.ts`                                                                                       | `useSyncRunView` — the run in flight as a page renders it: stage label, coarse bar, position within the running unit, fine-detail line, estimate, and the run's end |
@@ -217,25 +220,44 @@ How a page gets wide, measured on the device rather than read from documentation
 
 - Steam's main window holds the QAM in a sliding container: an absolutely positioned element as wide as the viewport and
   854 × 454 CSS px on the Deck — the 80 px above it is Steam's top bar — anchored right and pushed off-screen by
-  `transform: translateX(506px)`, so 348 px stay visible. Steam's `Expanded` class sets `translateX(0)`, and the Quick
-  Access browser view follows the element. The container carries the `ViewPlaceholder` class of the same class map that
-  names `TabGroupPanel` and `ActiveTab` (`quickAccessMenuClasses`), and `Expanded` is in that map too, though
-  `@decky/ui`'s type for it omits the key. Steam computes `Expanded` from one MobX observable on the FriendsUI store,
-  `qamFriendsExpanded`, which listens for `message` events on the SharedJSContext window — the window the panel's code
-  runs in — **and only while its Friends tab is the active Quick Access tab**
-  (`qamFriendsExpanded && activeTab ==
-  Friends` in `steamui/sp.js`; Chrome 126 client, read live). On that client the
-  message alone never moves the container under Tender's tab: the cap below is lifted, the container stays at 506 px,
-  and a wide page is cut off at the right. So a wide page also puts `Expanded` on the placeholder itself
-  (`holdPlaceholderExpanded` in `utils/qamExpansion.ts`), through `findSP()`, and puts it back while held, because
-  Steam's render rewrites the element's classes whenever what it computes changes. It takes the class off on every path
-  below that lets the width go, and never takes off a class Steam put there itself. With either class key or the
-  placeholder missing, only the message goes out — a cut-off page on such a client, never a wrong one. Adding the class
-  by hand was measured on the device to slide the menu full width and keep it there across navigation inside and outside
-  the panel. A wide page posts `{ message: "QamFriendsExpanded" }` to `window` on mount and
-  `{ message: "QamFriendsHidden" }` when it lets go. The target origin is always `window.origin`, which addresses the
-  message to that window and always matches it. A well-formed target origin that does not match is checked at delivery
-  and the message is discarded in silence, so a literal one would leave the panel simply never widening.
+  `transform: translateX(506px)`, so 348 px stay visible. That element carries the `ViewPlaceholder` class of
+  `quickAccessMenuClasses`, and the QAM's view is laid over it: Steam's own layout effect keeps the view's bounds on the
+  element. Steam's `Expanded` class, from the same class map, sets `translateX(0)`.
+- Steam's QAM host — the component that renders the placeholder — takes `Expanded` from one MobX observable on the
+  FriendsUI store, `qamFriendsExpanded`, **only while Friends is the active QAM tab** (`steamui/sp.js`, in both QAM
+  renderers; the flag is one of the class's sources there, not the only one). The store listens for `message` events on
+  the SharedJSContext window — the window the panel's code runs in. A wide page posts
+  `{ message: "QamFriendsExpanded" }` to `window` on mount and `{ message: "QamFriendsHidden" }` when it lets go; each
+  makes the host render once. The target origin is always `window.origin`, which addresses the message to that window
+  and always matches it. A well-formed target origin that does not match is checked at delivery and the message is
+  discarded in silence, so a literal one would leave the panel simply never widening.
+- On Tender's tab the flag alone widens nothing, so a wrapper on the host's render fills in for it
+  (`utils/qamWidthPatch.ts`, installed by `utils/installQamWidthPatch.ts`). While the flag is set, it adds `Expanded` to
+  the child the host hands the QAM's `browser` — the element the view follows — unless Steam has put it there already,
+  as it does on Friends; Steam's layout effect then moves the view itself, so nothing calls `SetBounds`, waits on a
+  timer or watches the placeholder's class. The flag is read from the store at every render, not kept by Tender: Steam
+  clears it on a QAM tab change before Tender's observer sees that change, so a flag of Tender's own would leave the
+  panel wide on another tab for any render in between, and a `message` listener runs only after Steam has rendered. The
+  host is found in `findSP()`'s document — Big Picture's main window — by walking up from a placeholder's fiber to the
+  first one whose props carry both `active` and `ModalManager`, and a placeholder whose host cannot be wrapped is passed
+  over for the next. The wrapper goes on through `@decky/ui`'s `afterPatch` on the host's `memo`, as the Quick Access
+  entry's and the game page's patches do, so it stacks with another program's patch on the same component and each can
+  be taken off in any order. The host is mounted as a simple `memo`, which carries its render function on the fiber
+  itself, so the mounted fiber and its alternate are pointed at the patched function as well, the adoption the
+  [Quick Access entry](#the-entry) makes for the same reason; a host mounted any other way is left alone. The install
+  runs each time a wide page widens the panel, wraps a host once, and is never taken back; the host lives until the JS
+  context is rebuilt. The wrapper calls no hooks, because it joins a host that is already mounted: a hook it called
+  would change the number of hooks that host calls from one render to the next, which React refuses. Where its own work
+  throws it answers with Steam's result unchanged. **Nothing checks afterwards that the panel widened**, and the cap
+  below is lifted either way, whatever the install answered or threw: a wrapper that stops applying leaves a wide page
+  cut off at its right edge. It leaves a trace in the console instead, in three cases, each written once per load for
+  each distinct reason: the install wrapped nothing (with the reason, Big Picture's window not being found among them —
+  the install runs only from a wide page inside the Quick Access panel, where that window exists, so not finding it is a
+  failed lookup), the flag was set and the host rendered no element to widen (with the part of the render that was not
+  as expected), and the wrapper's or the install's own work threw (with the error itself, so its stack is kept; a
+  throw's reason is where it was thrown and its error's name and message, so a second, different error from the same
+  place is written too). What the start-up check asks on its behalf, and what each miss costs, is under
+  [the start-up check](frontend-bundles.md#the-start-up-check).
 - Every tab's content panel carries `max-width: 300px`; only Steam's Friends panel lifts it. A wide page injects one
   stylesheet whose `:has()` rule lifts the cap for a marker class on the panel's own subtree. Class names come from
   `quickAccessMenuClasses`, which can be `undefined`; `[id^="quickaccess_content_"]` is the fallback selector. Steam
@@ -444,8 +466,8 @@ so it cannot undo the sideways clipping the bounds deliberately leave to Steam.
 
 **A list-and-detail page's detail region is keyed on the selection**, so choosing another entry mounts a fresh region
 and its detail opens at its own top rather than at the offset the previous one was left at. A key rather than a ref,
-because the panel is reached through a webpack probe and nothing establishes that it forwards one; and it is safe
-because focus is in the list when the selection changes — that is what changed it — so nothing focused is unmounted.
+because the panel is reached through a search and nothing establishes that it forwards one; and it is safe because focus
+is in the list when the selection changes — that is what changed it — so nothing focused is unmounted.
 
 `ScrollPanelGroup` — the sibling that binds gamepad direction to scrolling, and would carry unfocusable content — was
 tried on the device and rejected. It is focusable and its OK button focuses its first visible child, so each region
@@ -494,9 +516,9 @@ it is exactly as far away as the user walked in, and the last press is never swa
 in its footer legend, which this makes true rather than misleading, so no legend entry of ours is needed. The chip stays
 as the discoverable half and as the mouse path, and it carries **Steam's own B glyph** — drawn for the controller in the
 user's hands, so it is ○ on a PlayStation pad and the swapped face button under a Nintendo layout. `@decky/ui` does not
-re-export that component, so `frontend/src/utils/deckyUiInternals.ts` reaches it by a module probe and types it as
-possibly absent; the chip falls back to its chevron the day the probe misses. The button number it passes is Steam's own
-action-button enum (`A=0, B=1, X=2, Y=3`), **not** `@decky/ui`'s `GamepadButton`, where 1 is A — the two disagree on
+re-export that component, so `frontend/src/utils/deckyUiInternals.ts` finds it by where Steam renders it and types it as
+possibly absent; the chip falls back to its chevron the day the search misses. The button number it passes is Steam's
+own action-button enum (`A=0, B=1, X=2, Y=3`), **not** `@decky/ui`'s `GamepadButton`, where 1 is A — the two disagree on
 every value, and the wrong one draws the wrong glyph without failing.
 
 **A tabbed wide page has to get out of the way for that to work.** Steam's tabbed page renders its content pane as
@@ -706,9 +728,9 @@ back on a spinner would put focus nowhere.
 A region scrolls by focus, and that is the whole of it for a page a reader walks. A page whose content advances on its
 own has no focus move to ride on — the sync run walks its own unit rows — so it scrolls the region itself, and names the
 region (`ScrollRegion`'s `testId`) to find it. A name rather than a ref: Steam's scroll panel is reached through a
-webpack probe and nothing establishes that it forwards one, while the attribute lands on the element either way. Such a
-scroll is clamped to the region's own ends, so a first or last row is left where it sits rather than centred past the
-start or the end of the list, and a region whose content already fits is not scrolled at all.
+search and nothing establishes that it forwards one, while the attribute lands on the element either way. Such a scroll
+is clamped to the region's own ends, so a first or last row is left where it sits rather than centred past the start or
+the end of the list, and a region whose content already fits is not scrolled at all.
 
 ### Room for the focus ring
 
@@ -795,8 +817,8 @@ from: a `Focusable` the stick crosses horizontally, and a `ScrollRegion` per col
 takes what is left, and may name a **region key** — joined to the column's id to form the React key its region carries —
 so that changing it remounts that one column and its content opens at its own top rather than at the offset the previous
 content was left at. A column that names none keeps one constant key and is never remounted. A key rather than a ref
-that scrolls the region back: Steam's scroll panel is reached through a webpack probe and nothing establishes that it
-forwards one.
+that scrolls the region back: Steam's scroll panel is reached through a search and nothing establishes that it forwards
+one.
 
 List and detail is `Columns` with two columns. The Sync page's table beside its controls column is the next.
 
@@ -891,10 +913,18 @@ themselves, both on the game page, where the play row's sheet is present: Play's
 emulator menu entry while whether that emulator can start the game is still being read
 (`frontend/src/utils/emulatorMenu.tsx`).
 
-The desktop client's disc and version selector, PLAY and RESOLVE CONFLICT (dev build only) show the same ring while a
-version switch is under way, without that class: `frontend/src/desktop/gameview/SvgThrobber.tsx` turns an SVG with SMIL,
-because the class's keyframes would be a stylesheet on Steam's page outside the restoration ledger
-([desktop-dom-architecture.md](desktop-dom-architecture.md)).
+The desktop client's disc and version selector, PLAY, RESOLVE CONFLICT and DOWNLOAD (dev build only) show the same ring
+while a version switch is under way, and its Play button shows it where Big Picture's shows its throbber on a download
+or an uninstall: on STARTING..., on UNINSTALLING... and in cancel's place while a download unpacks. Its Saves card
+(`frontend/src/desktop/gameview/SaveManagementCard.tsx`, `frontend/src/desktop/gameview/DesktopSlotPanel.tsx`,
+`frontend/src/desktop/gameview/DesktopVersionHistory.tsx`, dev build only) shows it too when connecting to RomM, running
+a manual sync, deleting local saves, loading an inactive slot's saves, activating or deleting a slot, loading previous
+versions, and restoring a version; its Achievements card and modal
+(`frontend/src/desktop/gameview/AchievementsCard.tsx`, `frontend/src/desktop/gameview/AchievementsModal.tsx`, sharing
+`frontend/src/desktop/gameview/DesktopConnectingRow.tsx` with `frontend/src/desktop/gameview/SaveManagementCard.tsx`,
+dev build only) show it while loading achievements. They draw it without that class:
+`frontend/src/desktop/gameview/SvgThrobber.tsx` turns an SVG with SMIL, because the class's keyframes would be a
+stylesheet on Steam's page outside the restoration ledger ([desktop-dom-architecture.md](desktop-dom-architecture.md)).
 
 The throbber puts its rules into the document it is drawn in (`Throbber.tsx`, with
 `frontend/src/utils/throbberStyle.ts`), because the panel's code runs in a different document from the ones it draws
@@ -968,17 +998,20 @@ roots the resolver only assumed in one notice per source (`domain/source_roots.p
 code whose finding lacks a fact its sentence needs, reads "Problem with _source_: _code_". Where the answering source
 gives no emulator list, the platform page, the emulator menu and a game's BIOS tab say why from the answer's `reason` —
 no source detected, every source switched off, a broken ES-DE systems file, a RetroDECK that has not been set up yet,
-EmuDeck's list that cannot be read yet, a platform the source has no system for (`no_platform_system`), a platform whose
-systems are all switched off there (`platform_system_off`), a platform whose system is not known because RomM, which
-gives its ids, cannot be reached (`server_unreachable`) or refused the read (any other of RomM's failure reasons, worded
-as one), or any other refusal — and never "no emulator". **_Source_ is switched on in Settings › Emulator sources, but
-Tender cannot start games through it yet.** stands on Main once for every switched-on source Tender cannot start games
-through, whether or not it is the one that answers, and is the one source notice drawn smaller and without the warning
-sign: it states a fact about Tender rather than something wrong. The source's card under Settings › Emulator sources
-says **Tender cannot start games through _source_ yet.**, switched on or off, and a switched-off source says it only
-there. Where such a source answers, the platform page, the emulator menu and a game's BIOS tab keep saying why there is
-no emulator list — today no such source gives one. Showing **Tender cannot start games through _source_ yet.** there
-beside a list such a source does give is #2222's work; no code does it today.
+EmuDeck's list that cannot be read yet, a platform with no system to use there, each case in a sentence of its own
+([core-emulator-selection.md](core-emulator-selection.md#a-platforms-system)) — a platform whose system is not known
+because RomM, which lists it, cannot be reached (`server_unreachable`) or refused the read (any other of RomM's failure
+reasons, worded as one), or any other refusal — and never "no emulator". Where several systems answer a game's platform
+and nothing refuses its start, its page says under Play that it is linked into none of them, a sentence of its own
+beside the one a refused download of it says ([#2225](https://github.com/danielcopper/romm-tender/issues/2225) D8).
+**_Source_ is switched on in Settings › Emulator sources, but Tender cannot start games through it yet.** stands on Main
+once for every switched-on source Tender cannot start games through, whether or not it is the one that answers, and is
+the one source notice drawn smaller and without the warning sign: it states a fact about Tender rather than something
+wrong. The source's card under Settings › Emulator sources says **Tender cannot start games through _source_ yet.**,
+switched on or off, and a switched-off source says it only there. Where such a source answers, the platform page, the
+emulator menu and a game's BIOS tab keep saying why there is no emulator list — today no such source gives one. Showing
+**Tender cannot start games through _source_ yet.** there beside a list such a source does give is #2222's work; no code
+does it today.
 
 Every row of that table is what the panel does today. The two full-page states — a version error and a pending RetroDECK
 migration — are not notices; they replace the page, and neither carries a condition inside it any more: the one that did
@@ -986,24 +1019,27 @@ was the pre-rename plugin folder, which went with the plugin loader.
 
 The row for Steam lacking parts Tender uses is the one condition read from the **start-up checks' reports** rather than
 from a backend answer or an event, and it is the one home of everything both checks missed that the panel survives
-(#2455 D3): the searches into Steam's module registry, settled before anything mounts, and the Steam internals, asked
-once Steam reports its services initialised — so it can appear after Main has mounted, and Main subscribes to it
+(#2455 D3): the searches into Steam's modules, settled before anything mounts, and the Steam internals, asked once Steam
+reports its services initialised — so it can appear after Main has mounted, and Main subscribes to it
 (`utils/startupMissNotice.ts`). It names what does not work, by the short labels both lists share (`STEAM_FEATURES`,
 `boot/steamInternals.ts`), each once — "Not working: starting a game, setting artwork." — and asks for a report; a miss
 whose absence nothing the reader sees depends on (a `diagnostic` one) still raises it, without a list: "Everything still
-works; please report this." (#2455 D4). The names themselves go to the backend log only. Lookups whose absence costs the
-panel never reach it: the fallback page stands in the panel's place instead. Tender's own notifications are one of the
-losses it can name, and a miss of what they are raised through has no other home: syncs and downloads run, and most
-results a toast would have announced are on their page as well, but not all of them — known cases, not a complete list:
-a sync that fails before its work queue is built, which writes no run, so only the Sync page's status line and Main's
-transient line say it, each only if it is open when the sync fails (§ Sync); a removed-game cleanup that the game page's
-version picker cannot prepare for one version, which it answers with a toast alone; and a play-button download that is
-refused or fails before it is queued, which never reaches the download queue.
+works; please report this." (#2455 D4). Where some of Steam's modules could not be read in that load, its title is
+**Steam was not read completely** and it asks for a restart of Steam first
+([why](frontend-bundles.md#a-load-that-could-not-read-everything)). The names themselves go to the backend log only.
+Lookups whose absence costs the panel never reach it: the fallback page stands in the panel's place instead. Tender's
+own notifications are one of the losses it can name, and a miss of what they are raised through has no other home: syncs
+and downloads run, and most results a toast would have announced are on their page as well, but not all of them — known
+cases, not a complete list: a sync that fails before its work queue is built, which writes no run, so only the Sync
+page's status line and Main's transient line say it, each only if it is open when the sync fails (§ Sync); a
+removed-game cleanup that the game page's version picker cannot prepare for one version, which it answers with a toast
+alone; and a play-button download that is refused or fails before it is queued, which never reaches the download queue.
 
-The one start-up miss this notice cannot carry is Tender's Quick Access entry's own search: without it neither the
-panel, nor the fallback page in its place, nor Main can be reached, so the panel factory raises one toast at start-up
-through Tender's own toaster (#2509 D10), once Steam can show it, and none where one of the three searches a toast is
-raised through (`NOTIFICATION_LOOKUPS`) missed too.
+The one start-up miss this notice cannot carry is that of the Quick Access entry's own two searches, one for each menu
+Steam draws: from a menu whose search missed neither the panel, nor the fallback page in its place, nor Main can be
+reached, so the panel factory raises one toast at start-up through Tender's own toaster (#2509 D10), once Steam can show
+it. Where one of the three searches a toast is raised through (`NOTIFICATION_LOOKUPS`) missed too, the
+[load-failure card](loading-the-panel.md#the-load-failure-card) says it instead.
 
 The playtime notice is the one that carries **two** buttons, and they sit side by side on one row rather than on two
 full-width ones: Main is the narrow page, and a notice costing three rows pushes the status block it sits above off the
@@ -1191,7 +1227,9 @@ states the newest completed run's age, and where a newer run did not complete it
 — "cancelled 12m ago", "interrupted 3h ago" — on a second, quieter line. With no completed run ever, that attempt is the
 only line, so the row never reads a bare "Never" after thousands of games synced (#1318). Reporting a run and offering
 to continue it are different questions: an errored run is reported here and is not resumable, which `syncResumeState`
-decides for the button that offers it, on the Sync page.
+decides for the button that offers it, on the Sync page. **Library** states the games bound to a shortcut and the
+platforms those games are on, counted from the same games whatever the platform switches say: a platform switched on
+with no game in Steam adds nothing, one switched off whose shortcuts are still bound counts (#2776 D1).
 
 **The conditional slot** sits under the three rows and is the one status row that can be pressed; pressing it opens the
 Sync page, exactly as the menu's Sync entry does. It is not the only pressable thing in the block — Cancel Sync joins it
@@ -1484,19 +1522,24 @@ cannot take back a newer refusal's line, and nothing lands on a view entered afr
 `frontend/src/bigpicture/library/latestWrites.ts`, shared by both tabs' hooks.
 
 **Platforms** is list and detail. The list holds every platform RomM reports with at least one ROM — what
-`get_platforms` returns; a platform with nothing to sync is not listed — one row per RomM platform, by its `fs_slug`, so
-two platforms that share a slug are two rows, each named as its Steam collection is
-([#2452](https://github.com/danielcopper/romm-tender/issues/2452) D1, D2). The rows stand in two groups, **Synced** (the
-toggle is on) above **Available**, each alphabetical: **a dot, the name, the toggle, and nothing else**. The dot is the
-row's whole BIOS signal, through the shared mapping every platform-level BIOS dot renders through
-(`frontend/src/utils/biosColor.ts`: green met, red not met, grey not established or no level, and amber only where the
-resolver's verdict is open because of the disc's region alone; the per-file rows on the platform detail and the game
-page hard-code the same colours, and never use amber for a row). It is drawn on every row, taking exactly the helper's
-grey where there is no level to state: one that came and went shifted every name beside it, and the list is meant to be
-scanned down its left edge — which matters more now that the dot carries the state alone rather than reinforcing a
-number beside it. What the dot means in words is the row's `title`, and it is literally the pane's sentence: both come
-from `biosSummary` (see the BIOS files bullet below), so the number the row used to print arrives inside that sentence
-wherever the state has one.
+`get_platforms` returns; a platform with nothing to sync is not listed, while one whose `rom_count` RomM sends as no
+number is, so it can still be switched on and off — one row per RomM platform, by its `fs_slug`, so two platforms that
+share a slug are two rows, each named as its Steam collection is
+([#2452](https://github.com/danielcopper/romm-tender/issues/2452) D1, D2), and one RomM lists without a usable `name` by
+its `fs_slug` ([#2761](https://github.com/danielcopper/romm-tender/issues/2761) D3, D5). Where that read fails, the tab
+shows one line in its place: _"RomM answered, but its platform list could not be read. Check your platforms in RomM and
+open the page again."_ for `platform_listing_unreadable`, an answer to the platform listing that Tender cannot read
+(D8), and _"Could not read your platforms. Check the connection to RomM and open the page again."_ for every other
+failure. The rows stand in two groups, **Synced** (the toggle is on) above **Available**, each alphabetical: **a dot,
+the name, the toggle, and nothing else**. The dot is the row's whole BIOS signal, through the shared mapping every
+platform-level BIOS dot renders through (`frontend/src/utils/biosColor.ts`: green met, red not met, grey not established
+or no level, and amber only where the resolver's verdict is open because of the disc's region alone; the per-file rows
+on the platform detail and the game page hard-code the same colours, and never use amber for a row). It is drawn on
+every row, taking exactly the helper's grey where there is no level to state: one that came and went shifted every name
+beside it, and the list is meant to be scanned down its left edge — which matters more now that the dot carries the
+state alone rather than reinforcing a number beside it. What the dot means in words is the row's `title`, and it is
+literally the pane's sentence: both come from `biosSummary` (see the BIOS files bullet below), so the number the row
+used to print arrives inside that sentence wherever the state has one.
 
 **The row carried the ratio (`3 / 5`, an em dash where nothing is required) until the second device round, and that is
 superseded rather than forgotten.** The first device round asked for it and it was added; using it decided the opposite
@@ -1518,9 +1561,10 @@ it, in the platform page's 10 px small print and muted, stand up to three lines
 ([#2195](https://github.com/danielcopper/romm-tender/issues/2195) D25): the emulator in effect (`platform-facts`); one
 line per enabled source whose user chose an emulator inside ES-DE (`platform-frontend-choices`, "Gearsystem chosen in
 ES-DE", "RetroDECK: Gearsystem chosen in ES-DE" where more than one source is listed), absent where no source has such a
-choice; and `N versions on RomM · M versions in Steam` (`platform-counts`). Each part of the counts line keeps itself on
-one line and carries its `·` in front, so the line wraps only between parts and never cuts one. The system a platform is
-in is not named while one is found; it shows only in the line that says why there is none or why it is switched off
+choice; and `N versions on RomM · M versions in Steam` (`platform-counts`), the first half left out where RomM's listing
+sent no number for `N`. Each part of the counts line keeps itself on one line and carries its `·` in front, so the line
+wraps only between parts and never cuts one. The system a platform is in is not named while one is found; it shows only
+in the line that says why there is none or why it is switched off
 ([core-emulator-selection.md](core-emulator-selection.md#a-platforms-system)). **Those lines, the notes under the BIOS
 heading and the lines under each BIOS file's name share one size**, `NOTE_FONT` (10 px), below the 11 px
 `SECONDARY_FONT` the other panes' secondary lines keep: on the Deck the three read as large as the rows' file names at
@@ -1612,8 +1656,8 @@ it, for the focused platform:
     **red**, the line asks for a choice with the cause where one is known, and the chip stays open where an entry can be
     pinned.
   - **No options at all** — `get_emulator_options` answers `available: true` with an empty list for a system whose
-    catalogue entry lists no command. A platform with no switched-on system in the answering source is not this case:
-    its list is not available, with the reason `no_platform_system` or `platform_system_off`
+    catalogue entry lists no command. A platform with no system to use in the answering source is not this case: its
+    list is not available, with that case's reason
     ([core-emulator-selection.md](core-emulator-selection.md#a-platforms-system)). The clause reads `no emulator` in
     **red** and the line says the games will not launch, because they will not.
 
@@ -1740,50 +1784,58 @@ it, for the focused platform:
   source does not state is not installed, whichever the page shows; **Replace…** where the backend offers it
   (`replace_offered`: another file lies at the place, the resolver reads it as wrong, and the library copy is proven
   right by its checksum), behind a confirmation that names the exact path and the backup folder (`backup_root`);
-  **Delete** where the row names a file of Tender's (`delete_name` — its store file, an older download of the library
-  file that fills it, or an older download lying at the row's own place), behind "Delete `<file name>`?" / "Tender
-  removes it from its firmware store and every link to it. Files you placed yourself stay." A folder the emulator lists
-  is not one row but one per file in it (#2191 D26): each library file the resolver recognises for the folder, with its
-  download, link and Delete, and each other file lying in it that the resolver makes a statement about, with its verdict
-  and no button; a file it passes over because a valid image lies beside it gets no row. Where that leaves no row —
-  nothing lies in the folder and no library file is recognised for it — one row stands for the folder, named by it, with
-  the resolver's verdict over it and the code it words that by, no button, and the line "No BIOS image here yet" (D28);
-  it goes as soon as a file of the folder has a row of its own. Under each row, beside the resolver's words, stand
-  Tender's own (`utils/biosPlaceWords.ts`, the same on the game page's BIOS tab): a store copy not linked here yet, a
-  link to another platform's copy ("Linked to Tender's copy for `<platform>`"), another file lying at the place, a file
-  matched by name, RomM stating no checksum, a folder that does not exist yet, a place under a root the row's source's
-  settings do not name or of a source whose roots could not be asked (D32), an emulator the source states is not
-  installed ("`<emulator>` is not installed here, so Tender links nothing for it.", a `place_refusal` of reason
-  `not_installed`, said in place of what lies at the place, D39), and what the latest attempt on this page did — a link
-  that could not be placed, a damaged download, "Replaced. The old file is in `<backup path>`." — kept until the page is
-  left or another Replace… on that row says otherwise, and never recorded (#2191 D22). What else a press did is said in
-  the status line under the buttons: a replacement refused or failed ("Failed to replace the file: `<reason>`"), and a
-  file a download moved out of the store ("A different `<file name>` was already in Tender's firmware store. It was
-  moved to `<backup path>`."). The table, its buttons, their confirmations and lines, and where focus goes after a press
-  are one module the game page's BIOS tab draws too (`frontend/src/bigpicture/bios/`, the presses in
-  `useBiosActions.ts`; [#2429](https://github.com/danielcopper/romm-tender/issues/2429) D3). Above the table, a sentence
-  says where a download lands in the store only (`store_only`: an emulator the resolver does not cover, or no emulator
-  source for the platform). The library's own section words each row by what the resolver's identification says its
-  content is — "Checking…" until the answer arrives, then "Not recognised" or "Recognised as `<names>`" — asked one file
-  at a time after the page is shown, because the resolver's identification takes about 0.25 s a file on the reference
-  machine, kept by MD5 for the page and at most thirty minutes (`utils/firmwareIdentifications.ts`), and a store copy no
-  emulator uses reads "In Tender's firmware store, used by no emulator" with its Delete. When a platform's pane is first
-  shown with an answer, and after an emulator switch, the pane asks for the platform's links to be brought up to date
-  (`update_bios_links`) and reads the platform again where that placed or removed one; a download's, a replacement's and
-  that update's result say, in the status line, "`<n>` placed, `<m>` left in place: another file lies there" where
-  something stayed in the way. Focus never falls back to the top of the page here (#2190 D32; `bios/useBiosFocus.ts`),
-  which is where Steam puts focus that was lost, scrolling the pane there. A button that greys out keeps the focus: as
-  Steam's shipped client code shows (`steamui/sp.js`), its `DialogButton` never disables its element — it adds the class
-  `Disabled`, unwires its handlers and hides its A legend — so a press on it does nothing. That grey is the whole look
-  of a greyed button: the red of a Delete label, and of "Failed", is drawn only while the button can be pressed. While a
-  row's download or delete, or one of the bulk buttons below, runs, the pressed button stays enabled and every other one
-  waits greyed; Steam's dialog hands no focus back, so a confirmed or cancelled delete puts it back on the pressed
-  button; and where the work leaves the row nothing to press, focus goes to the row itself. Steam also scrolls the pane
-  to every element focus lands on, so the position the pane stood at when the button was pressed — before its dialog,
-  for a delete — is put back at once and again after Steam's own scroll has run, each time only while focus is still in
-  the BIOS part. After a step of the selector, focus that was on a row of the table stays on the same file's row where
-  the new emulator lists it, goes to the new table's top row where it does not, and to the carousel's shown entry where
-  the new emulator lists no file; focus anywhere else stays where it is. Below the table one button,
+  **Delete** where the row names a file of Tender's (`delete_name` — its store file unless that is held back for its
+  Tender folder, an older download of the library file that fills it, or an older download lying at the row's own
+  place), behind "Delete `<file name>`?" / "Tender removes its own copy of this file and every link to it. Files you
+  placed yourself stay." A folder the emulator lists is not one row but one per file in it (#2191 D26): each library
+  file the resolver recognises for the folder, with its download, link and Delete, and each other file lying in it that
+  the resolver makes a statement about, with its verdict and no button; a file it passes over because a valid image lies
+  beside it gets no row. Where that leaves no row — nothing lies in the folder and no library file is recognised for it
+  — one row stands for the folder, named by it, with the resolver's verdict over it and the code it words that by, no
+  button, and the line "No BIOS image here yet" (D28); it goes as soon as a file of the folder has a row of its own.
+  Under each row, beside the resolver's words, stand Tender's own (`utils/biosPlaceWords.ts`, the same on the game
+  page's BIOS tab): a store copy not linked here yet, a link to another platform's copy ("Linked to Tender's copy for
+  `<platform>`"), another file lying at the place, a file matched by name, RomM stating no checksum, a folder that does
+  not exist yet, a place under a root the row's source's settings do not name or of a source whose roots could not be
+  asked (D32), an emulator the source states is not installed ("`<emulator>` is not installed here, so Tender links
+  nothing for it.", a `place_refusal` of reason `not_installed`, said in place of what lies at the place, D39), a store
+  copy recorded under another Tender folder than the settings name, also while its drive is not connected ("Tender's
+  copy is recorded under `<folder>`, which the settings do not name as Tender's folder, so Tender links nothing here.",
+  a `place_refusal` of reason `folder_not_current`, said in place of the not-linked line, #2736 D4), and what the latest
+  attempt on this page did — a link that could not be placed, a damaged download, "Replaced. The old file is in
+  `<backup path>`." — kept until the page is left or another Replace… on that row says otherwise, and never recorded
+  (#2191 D22). What else a press did is said in the status line under the buttons: a replacement refused or failed
+  ("Failed to replace the file: `<reason>`"), and a file a download moved out of the store ("A different `<file name>`
+  was already in Tender's firmware store. It was moved to `<backup path>`."). The table, its buttons, their
+  confirmations and lines, and where focus goes after a press are one module the game page's BIOS tab draws too
+  (`frontend/src/bigpicture/bios/`, with row marks in `frontend/src/utils/biosFileNote.ts`, confirmation wording in
+  `frontend/src/utils/biosConfirmWording.ts`, and the table composition `useBiosTable`, bulk offer `biosBulkOffer`, and
+  presses in `frontend/src/utils/useBiosActions.ts`, shared with `frontend/src/desktop/gameview/EmulationSettings.tsx`;
+  [#2429](https://github.com/danielcopper/romm-tender/issues/2429) D3). Above the table, a sentence says where a
+  download lands in the store only (`store_only`: an emulator the resolver does not cover, no emulator source for the
+  platform, why the source that would answer was not asked, or the platform's own reason where the source answered with
+  no one system for it — several systems among them, since a link lands in one system's place). The library's own
+  section words each row by what the resolver's identification says its content is — "Checking…" until the answer
+  arrives, then "Not recognised" or "Recognised as `<names>`" — asked one file at a time after the page is shown,
+  because the resolver's identification takes about 0.25 s a file on the reference machine, kept by MD5 for the page and
+  at most thirty minutes (`frontend/src/utils/firmwareIdentifications.ts`), and a store copy no emulator uses reads "In
+  Tender's firmware store, used by no emulator" with its Delete. When a platform's pane is first shown with an answer,
+  and after an emulator switch, the pane asks for the platform's links to be brought up to date (`update_bios_links`)
+  and reads the platform again where that placed or removed one; a download's, a replacement's and that update's result
+  say, in the status line, "`<n>` placed, `<m>` left in place: another file lies there" where something stayed in the
+  way. Focus never falls back to the top of the page here (#2190 D32; `bios/useBiosFocus.ts`), which is where Steam puts
+  focus that was lost, scrolling the pane there. A button that greys out keeps the focus: as Steam's shipped client code
+  shows (`steamui/sp.js`), its `DialogButton` never disables its element — it adds the class `Disabled`, unwires its
+  handlers and hides its A legend — so a press on it does nothing. That grey is the whole look of a greyed button: the
+  red of a Delete label, and of "Failed", is drawn only while the button can be pressed. While a row's download or
+  delete, or one of the bulk buttons below, runs, the pressed button stays enabled and every other one waits greyed;
+  Steam's dialog hands no focus back, so a confirmed or cancelled delete puts it back on the pressed button; and where
+  the work leaves the row nothing to press, focus goes to the row itself. Steam also scrolls the pane to every element
+  focus lands on, so the position the pane stood at when the button was pressed — before its dialog, for a delete — is
+  put back at once and again after Steam's own scroll has run, each time only while focus is still in the BIOS part.
+  After a step of the selector, focus that was on a row of the table stays on the same file's row where the new emulator
+  lists it, goes to the new table's top row where it does not, and to the carousel's shown entry where the new emulator
+  lists no file; focus anywhere else stays where it is. Below the table one button,
   `Download required for
   <emulator> (N)`, over the shown emulator's rows, sending that emulator's identity. _N_ counts
   those rows that are fetchable and that the backend marks `fetch_for_required` — the rule the download applies too,
@@ -1929,63 +1981,70 @@ it, for the focused platform:
   the resolver could look at the place (no `firmware-path-inaccessible` caveat, no `unreadable` refusal). A place the
   resolver could not look at gets no link, because nobody could see what it would stand beside (#2190;
   `fetched_as_required` leaves it out of `Download required`, and the store's link plan refuses it as `unreadable`) —
-  and neither `bios_level` nor `required_withheld` is read anywhere among them. One table asks it for both pages
-  (`frontend/src/bigpicture/bios/BiosFiles.tsx`), so a platform's pane and a game's BIOS tab list the same rows and
-  offer the same buttons on them; neither page has a rule of its own for which rows it shows. Two further inputs sit
-  beside that filter and are of the same two kinds rather than readiness gates: `Download required` counts the shown
-  emulator's rows the backend marks `fetch_for_required`, that emulator's own demand, and `Download all` stops at the
-  library's own finished ratio. Readiness is not an input to any of them, in any of its shapes: what the resolver could
-  establish is the EMULATOR's demand and what is fetchable is what the RomM library holds, and neither answers the
-  other. Gating on the verdict is what took the buttons off PS2, GameCube and PSP when a BIOS answer was first scoped to
-  the emulator that launches — those three launch standalone emulators the resolver holds no card for, so the verdict
-  declines over a library that still holds their files, and the pane then offered nothing to press on exactly the
-  platforms that need one.
+  and neither `bios_level` nor `required_withheld` is read anywhere among them. Both Big Picture surfaces
+  (`frontend/src/bigpicture/bios/BiosFiles.tsx`) and the desktop Emulation card
+  (`frontend/src/desktop/gameview/EmulationSettings.tsx`) ask it through `useBiosTable` and `biosBulkOffer` in
+  `frontend/src/utils/useBiosActions.ts`, so every surface lists the same rows and offers the same buttons on them; none
+  has a rule of its own for which rows it shows. Two further inputs sit beside that filter and are of the same two kinds
+  rather than readiness gates: `Download required` counts the shown emulator's rows the backend marks
+  `fetch_for_required`, that emulator's own demand, and `Download all` stops at the library's own finished ratio.
+  Readiness is not an input to any of them, in any of its shapes: what the resolver could establish is the EMULATOR's
+  demand and what is fetchable is what the RomM library holds, and neither answers the other. Gating on the verdict is
+  what took the buttons off PS2, GameCube and PSP when a BIOS answer was first scoped to the emulator that launches —
+  those three launch standalone emulators the resolver holds no card for, so the verdict declines over a library that
+  still holds their files, and the pane then offered nothing to press on exactly the platforms that need one.
 
   **A running download is said by the button that started it.** The pressed button — bulk or per-row — becomes a
   spinner, every other download button on the pane disables, and when it finishes the rows re-read. There is no
   "Downloaded _X_" notice any more: a success says itself. A **failure** of a download still gets words, in the same
   status line under the section, carrying the backend's own message, and the pressed button itself says `Failed` in red
   for two seconds before everything returns. For a DOWNLOAD that line is otherwise failure-only, except that the two
-  batches (`Download required`, `Download all`) carry on past a file whose download is refused or meets a RomM error —
-  any other fault ends the batch — and answer success, naming those files in a `failed` list beside the message; the
-  line then carries the backend's sentence ("Downloaded 2 firmware files (1 failed: scph5501.bin)"). The button says
-  `Failed` as well only when every file the batch tried failed. The platform-wide delete still writes its result there
-  on success too ("Deleted 3 BIOS file(s)"), which is the one outcome on this pane no row can show; a row's own Delete
-  says it by the row changing. Either Delete adds one line per folder where it left a link of Tender's because the
-  folder lies under a root the source's settings did not name, or the source's roots could not be asked — "Left a link
-  in `<folder>`: `<source>`'s settings could not be read. Tender removes it once they can be read." (#2191 D20, D27),
-  the source named as Settings › Emulator sources names it — and one line per older download it left, saying why (D29):
-  "Left `<file name>` in `<folder>`: `<source>`'s settings could not be read. Delete it again once they can be read.",
-  "… RetroDECK is not installed. Delete it again once it is.", "… RetroDECK names no BIOS folder. Delete it again once
-  it does." or "… it lies outside RetroDECK's BIOS folder, so Tender does not remove it. Delete it yourself if you no
-  longer need it." — and a download adds one line per file it found in the store without a record and moved aside — "A
-  different `<file name>` was already in Tender's firmware store. It was moved to `<backup path>`." (D25, D27). After a
-  batch in which a file failed, the line names the failed files and still says what was left in place. These are lines
-  of this status line alone, kept until the pane is left. A delete that could not remove every file answers
-  `delete_incomplete`: its line says so, and the rows are re-read as after a success, because it may have removed files
-  or dropped records before the file it stopped on. The platform-wide one names no file; the rows still offering Delete
-  after the re-read are the files that stayed. An open game page is told of a BIOS change (`romm_data_changed`, `bios`)
-  only when a run moved a file — a download that fetched one, a delete that removed one — because each page that matches
-  pays a live BIOS read for it. The event carries the platform's slug and its `fs_slug`, and every open game page whose
-  platform has that slug reads its answer again, because platforms that share a slug share their emulators' places
-  ([#2452](https://github.com/danielcopper/romm-tender/issues/2452) D16). The spinner is keyed on the run's platform as
-  well as the button's identity, so walking to another platform mid-download shows disabled buttons and the "Working on
-  _X_" line rather than a spinner that belongs elsewhere.
+  batches (`Download required`, `Download all`) carry on past a file whose download is refused or meets a RomM error — a
+  store file kept under another Tender folder than the settings name included, while the folder the settings name being
+  unreachable or any other fault ends the batch — and answer success, naming those files in a `failed` list beside the
+  message; the line then carries the backend's sentence ("Downloaded 2 firmware files (1 failed: scph5501.bin)"), with
+  the reason after it for a file kept under another folder ("… Left scph5501.bin where it is: Tender's files are
+  recorded under …"). The button says `Failed` as well only when every file the batch tried failed. The platform-wide
+  delete still writes its result there on success too ("Deleted 3 BIOS file(s)"), which is the one outcome on this pane
+  no row can show; a row's own Delete says it by the row changing. Either Delete adds one line per folder where it left
+  a link of Tender's because the folder lies under a root the source's settings did not name, or the source's roots
+  could not be asked — "Left a link in `<folder>`: `<source>`'s settings could not be read. Tender removes it once they
+  can be read." (#2191 D20, D27), the source named as Settings › Emulator sources names it — and one line per older
+  download it left, saying why (D29): "Left `<file name>` in `<folder>`: `<source>`'s settings could not be read. Delete
+  it again once they can be read.", "… RetroDECK is not installed. Delete it again once it is.", "… RetroDECK names no
+  BIOS folder. Delete it again once it does." or "… it lies outside RetroDECK's BIOS folder, so Tender does not remove
+  it. Delete it yourself if you no longer need it." — and a download adds one line per file it found in the store
+  without a record and moved aside — "A different `<file name>` was already in Tender's firmware store. It was moved to
+  `<backup path>`." (D25, D27). After a batch in which a file failed, the line names the failed files and still says
+  what was left in place. These are lines of this status line alone, kept until the pane is left. A delete that could
+  not remove every file answers `delete_incomplete`: its line says so, beside how many files it removed where it removed
+  any ("Deleted 1 file(s). Left …") — the platform-wide one whose removal failed says "Deleted 1 file(s), 1 error(s)",
+  also with 0 removed — and the rows are re-read as after a success, because it may have removed files or dropped
+  records before the file it stopped on. The platform-wide one names no file that failed; the rows still offering Delete
+  after the re-read are the files that stayed, but for a store file held back for its folder, which offers none and
+  which the line names, or counts where it held back several. An open game page is told of a BIOS change
+  (`romm_data_changed`, `bios`) only when a run moved a file — a download that fetched one, a delete that removed one —
+  because each page that matches pays a live BIOS read for it. The event carries the platform's slug and its `fs_slug`,
+  and every open game page whose platform has that slug reads its answer again, because platforms that share a slug
+  share their emulators' places ([#2452](https://github.com/danielcopper/romm-tender/issues/2452) D16). The spinner is
+  keyed on the run's platform as well as the button's identity, so walking to another platform mid-download shows
+  disabled buttons and the "Working on _X_" line rather than a spinner that belongs elsewhere.
 
   **The per-row Delete is authorised by Tender's own records and nothing else** — the row carries `deletable_count` and
   the `delete_name` the delete is asked by, which the backend derives from the same records the platform count comes
-  from (`_stamp_deletable`): the firmware store's record of the file, or the `downloaded_bios` record of a download made
-  before the store existed — of the library file that fills the row, or lying at the row's own place. The removal
-  re-reads the record and takes the path it holds; a store file goes with every link of Tender's to it, and a link under
-  a root the resolver only assumed, or of a source whose roots could not be asked, stays, named in the answer (#2191
-  D20), as does an older download Tender may not remove now, with why: while RetroDECK's settings cannot be read,
-  RetroDECK is not installed, or it names no BIOS folder, it stays counted, so its Delete stays offered, and outside
-  RetroDECK's BIOS folder its record goes (D29). `downloaded` is whether a file is at the row's place and is equally
-  true of firmware RetroDECK ships: `dolphin-emu/Sys/codehandler.bin` sits one row above a real download on a GameCube
-  pane, no RomM library can hand it back, and authorising on presence destroyed exactly that file on a real device. Both
-  buttons — the platform's and a row's, a file of a folder's included, since each file there is a row of its own (#2191
-  D26) — run **one** removal loop (`PlatformBiosDeleter._delete_io`) under different record predicates, because a second
-  copy of that loop is exactly what the register's BIOS-delete rule warns about.
+  from (`_stamp_deletable`): the firmware store's record of the file, unless the file is held back for its Tender folder
+  (#2736 D2), or the `downloaded_bios` record of a download made before the store existed — of the library file that
+  fills the row, or lying at the row's own place. The removal re-reads the record and takes the path it holds; a store
+  file goes with every link of Tender's to it, and a link under a root the resolver only assumed, or of a source whose
+  roots could not be asked, stays, named in the answer (#2191 D20), as does an older download Tender may not remove now,
+  with why: while RetroDECK's settings cannot be read, RetroDECK is not installed, or it names no BIOS folder, it stays
+  counted, so its Delete stays offered, and outside RetroDECK's BIOS folder its record goes (D29). `downloaded` is
+  whether a file is at the row's place and is equally true of firmware RetroDECK ships:
+  `dolphin-emu/Sys/codehandler.bin` sits one row above a real download on a GameCube pane, no RomM library can hand it
+  back, and authorising on presence destroyed exactly that file on a real device. Both buttons — the platform's and a
+  row's, a file of a folder's included, since each file there is a row of its own (#2191 D26) — run **one** removal loop
+  (`PlatformBiosDeleter._delete_io`) under different record predicates, because a second copy of that loop is exactly
+  what the register's BIOS-delete rule warns about.
 
   **`On disk` holds marks and never text**, and it is the only place presence is stated. A cell carries **one or two**
   of them.

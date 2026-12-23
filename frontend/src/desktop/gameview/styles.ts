@@ -64,6 +64,30 @@ export const BACKDROP_BUTTON_STYLE: CSSProperties = {
   cursor: "default",
 };
 
+export const DIALOG_BOX_BASE_STYLE: CSSProperties = {
+  maxWidth: "92vw",
+  maxHeight: "88vh",
+  background: "linear-gradient(180deg, #243547 0%, #17212b 40%, #0e141b 100%)",
+  backgroundColor: "#161e27",
+  border: "1px solid rgba(255, 255, 255, 0.15)",
+  borderRadius: "6px",
+  boxShadow: "0 16px 48px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.12)",
+  position: "relative",
+  zIndex: 1,
+  color: "#c7d5e0",
+  fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+  outline: "none",
+};
+
+export const ACCENT_BLUE = "#1a9fff";
+export const SYNCED_GREEN = "#5ba32b";
+export const ATTENTION_AMBER = "#d4a72c";
+export const CONFLICT_RED = "#d94126";
+export const DANGER_TEXT_RED = "#ff6b6b";
+export const STRANDED_ORANGE = "#ff8800";
+export const SUBTLE_LABEL_COLOR = "#6e7f91";
+export const BODY_TEXT_COLOR = "#dfe3e6";
+
 export const BUTTON_STYLE: CSSProperties = {
   padding: "5px 12px",
   fontSize: "12px",
@@ -76,6 +100,81 @@ export const BUTTON_STYLE: CSSProperties = {
   transition: "all 0.15s ease",
   outline: "none",
   userSelect: "none",
+};
+
+const ACTION_BUTTON_BASE_STYLE: CSSProperties = {
+  ...BUTTON_STYLE,
+  display: "inline-flex",
+  alignItems: "center",
+  gap: "6px",
+};
+
+export function actionButtonStyle(disabled: boolean, danger = false): CSSProperties {
+  return {
+    ...ACTION_BUTTON_BASE_STYLE,
+    ...(danger ? { borderColor: "rgba(217, 65, 38, 0.4)", color: DANGER_TEXT_RED } : {}),
+    opacity: disabled ? 0.5 : 1,
+    cursor: disabled ? "not-allowed" : "pointer",
+  };
+}
+
+export function smallActionButtonStyle(disabled = false): CSSProperties {
+  return {
+    ...BUTTON_STYLE,
+    padding: "2px 8px",
+    fontSize: "11px",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+    whiteSpace: "nowrap",
+    opacity: disabled ? 0.5 : 1,
+    cursor: disabled ? "not-allowed" : "pointer",
+  };
+}
+
+export function confirmActionButtonStyle(disabled: boolean, textColor = ACCENT_BLUE): CSSProperties {
+  return {
+    ...BUTTON_STYLE,
+    backgroundColor: "rgba(26, 159, 255, 0.2)",
+    borderColor: "rgba(26, 159, 255, 0.5)",
+    color: textColor,
+    whiteSpace: "nowrap",
+    opacity: disabled ? 0.5 : 1,
+    cursor: disabled ? "not-allowed" : "pointer",
+  };
+}
+
+const PILL_BADGE_BASE: CSSProperties = {
+  fontSize: "10px",
+  padding: "1px 6px",
+  borderRadius: "2px",
+  letterSpacing: "0.04em",
+  textTransform: "uppercase",
+};
+
+export const ACTIVE_PILL_BADGE_STYLE: CSSProperties = {
+  ...PILL_BADGE_BASE,
+  fontWeight: 700,
+  backgroundColor: SYNCED_GREEN,
+  color: "#ffffff",
+};
+
+export const MUTED_PILL_BADGE_STYLE: CSSProperties = {
+  ...PILL_BADGE_BASE,
+  fontWeight: 600,
+  backgroundColor: "rgba(255, 255, 255, 0.08)",
+  color: "#8f98a0",
+};
+
+/** Height of the badges' row and of the wrapper Steam's Play button stands in (client 1792618285). */
+export const PLAY_BAR_ROW_HEIGHT = "46px";
+
+export const DOT_STYLE: CSSProperties = {
+  display: "inline-block",
+  width: "8px",
+  height: "8px",
+  borderRadius: "50%",
+  flexShrink: 0,
 };
 
 export const CONTAINER_STYLE: CSSProperties = {
@@ -123,4 +222,48 @@ export const BUTTON_BASE_STYLE: CSSProperties = {
   borderRadius: "2px",
   textShadow: "0 1px 2px rgba(0, 0, 0, 0.4)",
   transition: "filter 0.15s ease, background 0.15s ease",
+};
+
+/** A menu that opens under the Play button's controls: the game menu, and the disc and version selector's. */
+export const MENU_PANEL_STYLE: CSSProperties = {
+  position: "absolute",
+  top: "calc(100% + 4px)",
+  background: "#1e2837",
+  border: "1px solid #3c4856",
+  borderRadius: "2px",
+  boxShadow: "0 8px 16px rgba(0, 0, 0, 0.5)",
+  zIndex: 1000,
+  padding: "4px 0",
+};
+
+/** One entry of such a menu; each menu gives it its own colours and cursor. */
+export const MENU_ITEM_STYLE: CSSProperties = {
+  width: "100%",
+  boxSizing: "border-box",
+  padding: "8px 16px",
+  textAlign: "left",
+  border: "none",
+  fontSize: "13px",
+  display: "flex",
+  alignItems: "center",
+  gap: "10px",
+};
+
+/** The narrow button beside a Play button's main one: the chevron, a download's pause and cancel. */
+export const SIDE_ACTION_STYLE: CSSProperties = {
+  height: "48px",
+  width: "36px",
+  minWidth: "36px",
+  maxWidth: "36px",
+  flex: "0 0 36px",
+  border: "none",
+  borderRadius: "0 2px 2px 0",
+  background: "rgba(0, 0, 0, 0.25)",
+  borderLeft: "1px solid rgba(255, 255, 255, 0.15)",
+  color: "#ffffff",
+  cursor: "pointer",
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  transition: "background 0.15s ease",
 };

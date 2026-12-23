@@ -1,7 +1,9 @@
 ---
-status: accepted
+status: superseded
 decided: 2026-11-16
+updated: 2026-12-22
 amends: [0029]
+superseded-by: [0053]
 ---
 
 # A wide page sets Steam's Expanded class on the Quick Access placeholder itself

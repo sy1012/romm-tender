@@ -26,7 +26,7 @@ from fakes.fake_core_info_provider import FakeCoreInfoProvider, libretro_option,
 from fakes.fake_firmware_resolver import FakeFirmwareResolver
 from fakes.fake_listing_refiler import FakeListingRefiler
 from fakes.fake_platform_core_reader import FakePlatformCoreReader
-from fakes.fake_platform_systems import FakePlatformSystems
+from fakes.fake_platform_systems import RETRODECK_SOURCE, FakePlatformSystems, platform_answer
 from fakes.fake_retrodeck_folders import FakeRetroDeckFolders
 from fakes.fake_unit_of_work import FakeUnitOfWork, FakeUnitOfWorkFactory
 from fakes.running_loop import running_loop
@@ -34,15 +34,31 @@ from fakes.system_time import FakeClock
 
 from adapters.firmware_file import FirmwareFileAdapter
 from domain.bios_file import BiosFile
+from domain.emulator_sources import ALL_SOURCES_SWITCHED_OFF, NO_SOURCE_DETECTED
 from domain.firmware_wants import IDENTITY_ARCHIVE, IDENTITY_FILE, FolderFile
-from domain.platform_system import NO_SYSTEM, SWITCHED_OFF, UNASKED, PlatformSystem
+from domain.platform_system import (
+    CONTRADICTED,
+    FOUND,
+    NO_SYSTEM,
+    NOT_HERE,
+    SEVERAL,
+    SWITCHED_OFF,
+    UNASKED,
+    UNMATCHED,
+    PlatformKeys,
+    SystemPair,
+    system_key,
+)
 from domain.source_roots import SourceRoot, SourceRoots
+from domain.tender_folder import FOLDER_NOT_CURRENT, not_current_message
 from lib.errors import Refused
 from services.firmware import FirmwareService, FirmwareServiceConfig
+from services.firmware.deletion import FirmwareDeletionIncomplete
 from services.firmware.store import FirmwareStore, FirmwareStoreConfig
 
 if TYPE_CHECKING:
     from domain.firmware_store import FirmwareLink
+    from domain.platform_system import SystemArgument
 
 _YABA = "yabasanshiro_libretro.so"
 _KRONOS = "kronos_libretro.so"
@@ -96,14 +112,37 @@ class _LaunchReadingResolver(FakeFirmwareResolver):
     sealed_in: frozenset[str] = frozenset()
     unread_in: frozenset[str] = frozenset()
 
-    def __call__(self, system: str | None = None):
-        missing = self.not_installed_in.get(system or "", self.not_installed)
+    def __call__(self, system: SystemArgument | None = None):
+        key = None if system is None else system_key(system)
+        missing = self.not_installed_in.get(key or "", self.not_installed)
         catalogue = replace(
-            super().__call__(system), not_installed=missing, sealed=self.sealed or system in self.sealed_in
+            super().__call__(system), not_installed=missing, sealed=self.sealed or key in self.sealed_in
         )
-        if system in self.unread_in:
+        if key in self.unread_in:
             return replace(catalogue, placements=(), resolved=False, source=None, roots=None)
         return catalogue
+
+
+@dataclass
+class _TenderFolder:
+    """The Tender folder the settings name, its refusal while it cannot be reached, and the one for any other folder."""
+
+    named: Path
+    unreachable: Refused | None = None
+    prepared: int = 0
+
+    def prepare(self) -> str:
+        self.prepared += 1
+        if self.unreachable is not None:
+            raise self.unreachable
+        return str(self.named)
+
+    def not_current_refusal(self, folder: str) -> Refused | None:
+        if os.path.realpath(folder) == os.path.realpath(self.named):
+            return None
+        return Refused(
+            "folder_unreachable", not_current_message(folder, str(self.named)), folder=folder, state=FOLDER_NOT_CURRENT
+        )
 
 
 @dataclass
@@ -120,6 +159,7 @@ class _Machine:
     bios: Path
     tender: Path
     data: Path
+    folder: _TenderFolder
 
     def store_path(self, platform: str, name: str) -> Path:
         return self.tender / "bios" / platform / name
@@ -164,13 +204,15 @@ def machine(tmp_path) -> _Machine:
     clock = FakeClock(now=datetime(2026, 10, 21, 20, 0, 0, tzinfo=UTC))
     logger = logging.getLogger("test")
     platform_systems = FakePlatformSystems()
+    folder = _TenderFolder(tender)
     store = FirmwareStore(
         config=FirmwareStoreConfig(
             romm_api=romm,
             firmware_file_store=files,
             platform_firmware_resolver=resolver,
             platform_systems=platform_systems,
-            prepare_folder=lambda: str(tender),
+            prepare_folder=folder.prepare,
+            not_current_refusal=lambda: folder.not_current_refusal,
             uow_factory=uows,
             clock=clock,
             data_dir=str(data),
@@ -199,7 +241,7 @@ def machine(tmp_path) -> _Machine:
             refiling=FakeListingRefiler(),
         )
     )
-    return _Machine(service, store, resolver, romm, uow, core_info, platform_systems, bios, tender, data)
+    return _Machine(service, store, resolver, romm, uow, core_info, platform_systems, bios, tender, data, folder)
 
 
 _SATURN = b"saturn bios bytes"
@@ -221,6 +263,10 @@ def _saturn(machine: _Machine) -> None:
         )
 
 
+def _rows(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    return [*entry["files"], *(row for tab in entry["emulator_tabs"] for row in tab.get("rows") or ())]
+
+
 class TestADownloadLandsInTheStore:
     async def test_a_file_lands_once_in_its_platforms_store_folder_and_is_linked_at_every_emulators_place(
         self, machine
@@ -239,6 +285,19 @@ class TestADownloadLandsInTheStore:
             str(machine.bios / "kronos" / "saturn_bios.bin"),
         }
         assert (result["downloaded"], result["placed"], result["left_in_place"]) == (1, 2, 0)
+
+    async def test_a_foreign_tmp_beside_the_store_place_is_left_as_it_is(self, machine):
+        _saturn(machine)
+        machine.romm.add(1, "saturn", "sega_101.bin", _SATURN)
+        stored = machine.store_path("saturn", "sega_101.bin")
+        foreign = stored.with_name("sega_101.bin.tmp")
+        foreign.parent.mkdir(parents=True)
+        foreign.write_text("someone else's")
+
+        await machine.service.download_platform_firmware_file("saturn", "saturn", "sega_101.bin")
+
+        assert foreign.read_text() == "someone else's"
+        assert sorted(stored.parent.iterdir()) == [stored, foreign]
 
     async def test_nothing_is_written_into_retrodecks_bios_folder_but_links(self, machine):
         _saturn(machine)
@@ -799,7 +858,7 @@ class TestOnlyAnInstalledEmulatorIsLinkedFor:
 
         entry = (await machine.service.get_platform_firmware_status("saturn", "saturn"))["platform"]
 
-        rows = [*entry["files"], *(row for tab in entry["emulator_tabs"] for row in tab.get("rows") or ())]
+        rows = _rows(entry)
         refusals = {row["declared_by"]: row["place_refusal"] for row in rows}
         assert refusals[_KRONOS] == {"reason": "not_installed", "folder": None, "source": "retrodeck"}
         assert refusals[_YABA] is None
@@ -905,7 +964,7 @@ class TestALinkAnotherPlatformMayStillWant:
         await machine.service.download_all_firmware("gb", "gb")
         assert place.is_symlink()
         machine.resolver.not_installed_in = {"gb": frozenset({_YABA})}
-        machine.platform_systems.listed = frozenset({"gb", "gbc"})
+        machine.platform_systems.listed = frozenset({PlatformKeys("gb", "gb"), PlatformKeys("gbc", "gbc")})
         return place
 
     def _gbc_wants_nothing(self, machine: _Machine) -> None:
@@ -926,6 +985,25 @@ class TestALinkAnotherPlatformMayStillWant:
 
         self._stays(machine, place)
 
+    @pytest.mark.parametrize(
+        "system",
+        ["gbc", (SystemPair("esde", "gbc"), SystemPair("esde", "sgb"))],
+        ids=["one system", "several systems"],
+    )
+    async def test_another_folder_of_the_same_slug_that_wants_the_place_keeps_it(self, machine, system):
+        """#2217 D16: a folder sharing the slug may be another system, so it is asked too."""
+        place = await self._unwanted_on_gb(machine)
+        self._gbc_wants_nothing(machine)
+        machine.resolver.not_installed_in = {"gb": frozenset({_YABA})}
+        japan = PlatformKeys("gb", "gbjp")
+        machine.platform_systems.listed = frozenset({PlatformKeys("gb", "gb"), japan})
+        several = isinstance(system, tuple) and not isinstance(system, SystemPair)
+        machine.platform_systems.answers["gbjp"] = platform_answer(SEVERAL if several else FOUND, japan, system)
+
+        await machine.service.update_bios_links("gb", "gb")
+
+        self._stays(machine, place)
+
     async def test_it_goes_once_no_listed_platform_wants_it(self, machine):
         place = await self._unwanted_on_gb(machine)
         self._gbc_wants_nothing(machine)
@@ -937,7 +1015,9 @@ class TestALinkAnotherPlatformMayStillWant:
     async def test_a_platform_whose_system_could_not_be_asked_keeps_it(self, machine):
         place = await self._unwanted_on_gb(machine)
         self._gbc_wants_nothing(machine)
-        machine.platform_systems.answers["gbc"] = PlatformSystem(UNASKED, "gbc", "gbc", unasked="server_unreachable")
+        machine.platform_systems.answers["gbc"] = platform_answer(
+            UNASKED, "gbc", name="gbc", source=None, unasked="server_unreachable"
+        )
 
         await machine.service.update_bios_links("gb", "gb")
 
@@ -971,7 +1051,7 @@ class TestALinkAnotherPlatformMayStillWant:
 
     async def test_a_platform_whose_system_is_switched_off_is_asked_all_the_same(self, machine):
         place = await self._unwanted_on_gb(machine)
-        machine.platform_systems.answers["gbc"] = PlatformSystem(SWITCHED_OFF, "gbc", "gbc", system="gbc")
+        machine.platform_systems.answers["gbc"] = platform_answer(SWITCHED_OFF, "gbc", "gbc", name="gbc", source=None)
 
         await machine.service.update_bios_links("gb", "gb")
 
@@ -979,7 +1059,7 @@ class TestALinkAnotherPlatformMayStillWant:
 
     async def test_a_platform_with_no_system_wants_nothing(self, machine):
         place = await self._unwanted_on_gb(machine)
-        machine.platform_systems.answers["gbc"] = PlatformSystem(NO_SYSTEM, "gbc", "gbc")
+        machine.platform_systems.answers["gbc"] = platform_answer(NO_SYSTEM, "gbc", name="gbc", source=None)
 
         await machine.service.update_bios_links("gb", "gb")
 
@@ -988,7 +1068,9 @@ class TestALinkAnotherPlatformMayStillWant:
     async def test_each_system_is_read_once_however_many_platforms_share_it(self, machine):
         await self._unwanted_on_gb(machine)
         self._gbc_wants_nothing(machine)
-        machine.platform_systems.listed = frozenset({"gb", "gbc", "gbc-hacks"})
+        machine.platform_systems.listed = frozenset(
+            {PlatformKeys("gb", "gb"), PlatformKeys("gbc", "gbc"), PlatformKeys("gbc-hacks", "gbc-hacks")}
+        )
         machine.platform_systems.mapping = {"gbc-hacks": "gbc"}
         machine.resolver.calls.clear()
 
@@ -998,7 +1080,9 @@ class TestALinkAnotherPlatformMayStillWant:
 
     async def test_the_asking_stops_once_every_link_is_known_to_be_wanted(self, machine):
         place = await self._unwanted_on_gb(machine)
-        machine.platform_systems.listed = frozenset({"gb", "gbc", "sgb"})
+        machine.platform_systems.listed = frozenset(
+            {PlatformKeys("gb", "gb"), PlatformKeys("gbc", "gbc"), PlatformKeys("sgb", "sgb")}
+        )
         machine.resolver.calls.clear()
 
         await machine.service.update_bios_links("gb", "gb")
@@ -1024,7 +1108,9 @@ class TestALinkAnotherPlatformMayStillWant:
             machine.romm.add(firmware_id, "ps2", name, data)
         await machine.service.download_all_firmware("ps2", "ps2")
         machine.resolver.not_installed_in = {"ps2": frozenset({"pcsx2_libretro.so"})}
-        machine.platform_systems.listed = frozenset({"ps2", "ps2-homebrew"})
+        machine.platform_systems.listed = frozenset(
+            {PlatformKeys("ps2", "ps2"), PlatformKeys("ps2-homebrew", "ps2-homebrew")}
+        )
         # The folder another platform's emulator reads recognises the USA image only.
         machine.resolver.placements = [
             replace(placement, folder_md5s=frozenset({_md5(b"usa")})) for placement in machine.resolver.placements
@@ -1124,6 +1210,18 @@ class TestDeleting:
         assert entry["deletable_count"] == 3
         assert deleted["deleted_count"] == 3
 
+    async def test_a_games_answer_offers_the_delete_of_a_store_file(self, machine):
+        _saturn(machine)
+        machine.romm.add(1, "saturn", "sega_101.bin", _SATURN)
+        await machine.service.download_all_firmware("saturn", "saturn")
+
+        answer = await machine.service.check_platform_bios("saturn", "saturn")
+
+        stored = [row for row in _rows(answer) if row["store_file"] == "sega_101.bin"]
+        assert stored
+        assert {(row["delete_name"], row["deletable_count"]) for row in stored} == {("sega_101.bin", 1)}
+        assert answer["deletable_count"] == 1
+
     async def test_a_file_the_user_placed_stays(self, machine):
         _saturn(machine)
         (machine.bios / "saturn_bios.bin").write_bytes(b"mine")
@@ -1180,6 +1278,39 @@ class TestDeleting:
 
         assert not older.exists()
         assert list(machine.uow.bios_files.iter_all()) == []
+
+    async def test_a_rows_delete_whose_older_download_fails_to_go_says_what_it_removed(self, machine, monkeypatch):
+        _saturn(machine)
+        machine.romm.add(1, "saturn", "sega_101.bin", _SATURN)
+        await machine.service.download_all_firmware("saturn", "saturn")
+        older = machine.bios / "sega_101.bin"
+        older.write_bytes(_SATURN)
+        machine.uow.bios_files.save(
+            BiosFile.mark_downloaded(
+                platform_folder="saturn",
+                file_name="sega_101.bin",
+                file_path=str(older),
+                downloaded_at="2026-01-01T00:00:00",
+            )
+        )
+        remove_file = machine.store._files.remove_file
+
+        def refuse_the_older(path: str) -> None:
+            if path == str(older):
+                raise PermissionError(13, "Permission denied")
+            remove_file(path)
+
+        monkeypatch.setattr(machine.store._files, "remove_file", refuse_the_older)
+
+        result = await machine.service.delete_bios_file("saturn", "saturn", "sega_101.bin")
+
+        assert result == FirmwareDeletionIncomplete(
+            reason="delete_incomplete",
+            message="Deleted 1 file(s). Could not delete sega_101.bin: [Errno 13] Permission denied",
+            deleted_count=1,
+        )
+        assert not machine.store_path("saturn", "sega_101.bin").exists()
+        assert older.exists()
 
 
 class TestAFolderTheEmulatorLists:
@@ -1242,7 +1373,9 @@ class TestOnlyTheStore:
         assert entry["store_only"] == "unsupported"
 
     async def test_for_a_platform_no_source_answers_for_a_download_lands_in_the_store_only(self, machine):
-        machine.platform_systems.answers["switch"] = PlatformSystem(NO_SYSTEM, "switch", "switch")
+        machine.platform_systems.answers["switch"] = platform_answer(
+            UNASKED, "switch", name="switch", source=None, unasked=NO_SOURCE_DETECTED
+        )
         machine.romm.add(1, "switch", "prod.keys", b"keys")
 
         result = await machine.service.download_all_firmware("switch", "switch")
@@ -1251,6 +1384,76 @@ class TestOnlyTheStore:
         assert result["downloaded"] == 1
         assert machine.store_path("switch", "prod.keys").exists()
         assert entry["store_only"] == "no_source"
+
+    @pytest.mark.parametrize(
+        ("unasked", "source", "unanswered", "reason"),
+        [
+            (ALL_SOURCES_SWITCHED_OFF, None, None, "switched_off"),
+            ("server_unreachable", None, NO_SOURCE_DETECTED, "no_source"),
+            ("server_unreachable", None, ALL_SOURCES_SWITCHED_OFF, "switched_off"),
+            ("catalogue_invalid", RETRODECK_SOURCE, None, "catalogue_invalid"),
+            ("server_unreachable", RETRODECK_SOURCE, None, "server_unreachable"),
+        ],
+    )
+    async def test_a_platform_no_source_was_asked_for_says_why_it_was_not(
+        self, machine, unasked, source, unanswered, reason
+    ):
+        machine.platform_systems.answers["switch"] = platform_answer(
+            UNASKED, "switch", name="switch", source=source, unasked=unasked, unanswered=unanswered
+        )
+
+        entry = (await machine.service.get_platform_firmware_status("switch", "switch"))["platform"]
+
+        assert entry["store_only"] == reason
+
+    @pytest.mark.parametrize(
+        ("state", "system", "reason"),
+        [
+            (NO_SYSTEM, None, "no_platform_system"),
+            (UNMATCHED, None, "platform_unmatched"),
+            (CONTRADICTED, None, "platform_pairs_contradict"),
+            (SWITCHED_OFF, "switch", "platform_system_off"),
+            (NOT_HERE, "switch", "platform_system_not_here"),
+        ],
+    )
+    async def test_a_platform_with_no_system_to_use_says_its_own_reason_never_no_source(
+        self, machine, state, system, reason
+    ):
+        """The source answered; what it answered is why the download is linked nowhere."""
+        machine.platform_systems.answers["switch"] = platform_answer(state, "switch", system, name="switch")
+        machine.romm.add(1, "switch", "prod.keys", b"keys")
+
+        await machine.service.download_all_firmware("switch", "switch")
+        entry = (await machine.service.get_platform_firmware_status("switch", "switch"))["platform"]
+
+        assert machine.store_path("switch", "prod.keys").exists()
+        assert entry["store_only"] == reason
+
+    async def test_a_platform_of_several_systems_is_linked_nowhere_and_says_so(self, machine):
+        """#2225 D8: a link lands in one system's place, so several systems take the store only."""
+        _saturn(machine)
+        several = (SystemPair("esde", "saturn"), SystemPair("esde", "saturnjp"))
+        machine.platform_systems.answers["saturn"] = platform_answer(SEVERAL, "saturn", several, name="saturn")
+        machine.romm.add(1, "saturn", "sega_101.bin", _SATURN)
+
+        result = await machine.service.download_all_firmware("saturn", "saturn")
+        links = await machine.service.update_bios_links("saturn", "saturn")
+        entry = (await machine.service.get_platform_firmware_status("saturn", "saturn"))["platform"]
+
+        assert machine.store_path("saturn", "sega_101.bin").exists()
+        assert [path for path in machine.bios.rglob("*") if path.is_symlink()] == []
+        assert (result["placed"], links["placed"]) == (0, 0)
+        assert entry["store_only"] == "platform_systems_several"
+
+    async def test_a_game_s_answer_carries_what_its_store_only_line_is_worded_from(self, machine):
+        several = (SystemPair("esde", "saturn"), SystemPair("esde", "saturnjp"))
+        machine.platform_systems.answers["saturn"] = platform_answer(SEVERAL, "saturn", several, name="Saturn")
+
+        answer = await machine.service.check_platform_bios("saturn", "saturn")
+
+        assert answer["store_only"] == "platform_systems_several"
+        assert answer["platform_system"]["systems"] == ["saturn", "saturnjp"]
+        assert answer["emulator_source"] == {"kind": "retrodeck", "starts_games": True}
 
     async def test_download_all_fetches_a_file_no_emulator_asks_for_and_lists_it_as_used_by_none(self, machine):
         _saturn(machine)
@@ -1302,6 +1505,396 @@ class TestTendersFolderRecords:
         assert not os.path.lexists(machine.bios / "saturn_bios.bin")
         assert machine.store_path("saturn", "sega_101.bin").exists()
         assert machine.links() == {}
+
+
+class TestAStoreFileUnderAFolderWhoseRecordsMayNotChange:
+    async def _recorded_elsewhere(self, machine) -> Path:
+        """Saturn's BIOS in the store under Tender's folder, then the settings naming a folder on a drive."""
+        _saturn(machine)
+        machine.romm.add(1, "saturn", "sega_101.bin", _SATURN)
+        await machine.service.download_all_firmware("saturn", "saturn")
+        elsewhere = machine.tender.parent / "SD" / "Tender"
+        elsewhere.mkdir(parents=True)
+        machine.folder.named = elsewhere
+        return elsewhere
+
+    def _not_current(self, machine, elsewhere: Path) -> str:
+        return (
+            f"Tender's files are recorded under {machine.tender}, but the settings name {elsewhere} as Tender's folder."
+        )
+
+    async def test_a_rows_delete_that_reaches_only_that_file_is_refused_with_the_reason(self, machine):
+        elsewhere = await self._recorded_elsewhere(machine)
+
+        with pytest.raises(Refused) as refused:
+            await machine.service.delete_bios_file("saturn", "saturn", "sega_101.bin")
+
+        assert refused.value.reason == "folder_unreachable"
+        assert refused.value.message == self._not_current(machine, elsewhere)
+        assert refused.value.details == {"folder": str(machine.tender), "state": FOLDER_NOT_CURRENT}
+        assert machine.store_path("saturn", "sega_101.bin").read_bytes() == _SATURN
+        assert os.readlink(machine.bios / "saturn_bios.bin") == str(machine.store_path("saturn", "sega_101.bin"))
+        assert len(machine.links()) == 2
+        assert [s.folder for s in machine.uow.firmware_store.iter_all()] == [str(machine.tender)]
+
+    async def test_the_platforms_delete_removes_what_lies_under_the_named_folder_and_leaves_the_rest(self, machine):
+        elsewhere = await self._recorded_elsewhere(machine)
+        machine.romm.add(2, "saturn", "kronos_extra.bin", b"kronos only")
+        await machine.service.download_platform_firmware_file("saturn", "saturn", "kronos_extra.bin")
+
+        result = await machine.service.delete_platform_bios("saturn", "saturn")
+
+        assert result == FirmwareDeletionIncomplete(
+            reason="delete_incomplete",
+            message=f"Deleted 1 file(s). Left sega_101.bin where it is: {self._not_current(machine, elsewhere)}",
+            deleted_count=1,
+        )
+        assert not (elsewhere / "bios" / "saturn" / "kronos_extra.bin").exists()
+        assert machine.store_path("saturn", "sega_101.bin").exists()
+        assert [s.file_name for s in machine.uow.firmware_store.iter_all()] == ["sega_101.bin"]
+
+    async def test_a_rows_delete_that_also_removes_an_older_download_says_what_it_removed_and_what_it_left(
+        self, machine
+    ):
+        elsewhere = await self._recorded_elsewhere(machine)
+        older = machine.bios / "sega_101.bin"
+        self._older_download(machine, older)
+
+        result = await machine.service.delete_bios_file("saturn", "saturn", "sega_101.bin")
+
+        assert result == FirmwareDeletionIncomplete(
+            reason="delete_incomplete",
+            message=f"Deleted 1 file(s). Left sega_101.bin where it is: {self._not_current(machine, elsewhere)}",
+            deleted_count=1,
+        )
+        assert not older.exists()
+        assert machine.store_path("saturn", "sega_101.bin").exists()
+
+    def _older_download(self, machine, older: Path) -> None:
+        older.parent.mkdir(parents=True, exist_ok=True)
+        older.write_bytes(_SATURN)
+        machine.uow.bios_files.save(
+            BiosFile.mark_downloaded(
+                platform_folder="saturn",
+                file_name="sega_101.bin",
+                file_path=str(older),
+                downloaded_at="2026-01-01T00:00:00",
+            )
+        )
+
+    async def test_a_rows_delete_whose_older_download_fails_to_go_answers_incomplete_with_both(
+        self, machine, monkeypatch
+    ):
+        elsewhere = await self._recorded_elsewhere(machine)
+        older = machine.bios / "sega_101.bin"
+        self._older_download(machine, older)
+        remove_file = machine.store._files.remove_file
+
+        def refuse_the_older(path: str) -> None:
+            if path == str(older):
+                raise PermissionError(13, "Permission denied")
+            remove_file(path)
+
+        monkeypatch.setattr(machine.store._files, "remove_file", refuse_the_older)
+
+        result = await machine.service.delete_bios_file("saturn", "saturn", "sega_101.bin")
+
+        assert result == FirmwareDeletionIncomplete(
+            reason="delete_incomplete",
+            message=(
+                "Could not delete sega_101.bin: [Errno 13] Permission denied. "
+                f"Left sega_101.bin where it is: {self._not_current(machine, elsewhere)}"
+            ),
+            deleted_count=0,
+        )
+        assert older.exists()
+        assert machine.store_path("saturn", "sega_101.bin").exists()
+
+    async def test_a_rows_delete_whose_older_download_is_kept_answers_incomplete(self, machine, tmp_path):
+        elsewhere = await self._recorded_elsewhere(machine)
+        older = tmp_path / "old-bios" / "sega_101.bin"
+        self._older_download(machine, older)
+
+        result = await machine.service.delete_bios_file("saturn", "saturn", "sega_101.bin")
+
+        assert result == FirmwareDeletionIncomplete(
+            reason="delete_incomplete",
+            message=f"Left sega_101.bin where it is: {self._not_current(machine, elsewhere)}",
+            deleted_count=0,
+        )
+        assert older.exists()
+        assert machine.store_path("saturn", "sega_101.bin").exists()
+
+    async def test_the_platforms_delete_names_a_failed_removal_and_the_file_it_left(self, machine, monkeypatch):
+        elsewhere = await self._recorded_elsewhere(machine)
+        machine.romm.add(2, "saturn", "kronos_extra.bin", b"kronos only")
+        await machine.service.download_platform_firmware_file("saturn", "saturn", "kronos_extra.bin")
+        extra = elsewhere / "bios" / "saturn" / "kronos_extra.bin"
+        remove_file = machine.store._files.remove_file
+
+        def refuse_the_extra(path: str) -> None:
+            if path == str(extra):
+                raise PermissionError(13, "Permission denied")
+            remove_file(path)
+
+        monkeypatch.setattr(machine.store._files, "remove_file", refuse_the_extra)
+
+        result = await machine.service.delete_platform_bios("saturn", "saturn")
+
+        assert result == FirmwareDeletionIncomplete(
+            reason="delete_incomplete",
+            message=(
+                f"Deleted 0 file(s), 1 error(s). Left sega_101.bin where it is: {self._not_current(machine, elsewhere)}"
+            ),
+            deleted_count=0,
+        )
+        assert extra.exists()
+        assert machine.store_path("saturn", "sega_101.bin").exists()
+
+    @pytest.mark.parametrize("drive", ["there", "gone"])
+    async def test_no_row_offers_its_delete_and_the_platforms_delete_does_not_count_it(self, machine, drive):
+        await self._recorded_elsewhere(machine)
+        machine.romm.add(2, "saturn", "kronos_extra.bin", b"kronos only")
+        await machine.service.download_platform_firmware_file("saturn", "saturn", "kronos_extra.bin")
+        if drive == "gone":
+            machine.tender.rename(machine.tender.parent / "unmounted")
+
+        entry = (await machine.service.get_platform_firmware_status("saturn", "saturn"))["platform"]
+
+        held = [row for row in _rows(entry) if row["store_file"] == "sega_101.bin"]
+        assert {row["declared_by"] for row in held} == {_YABA, _KRONOS}
+        assert {(row["delete_name"], row["deletable_count"]) for row in held} == {(None, 0)}
+        (extra,) = [row for row in entry["files"] if row["file_name"] == "kronos_extra.bin"]
+        assert (extra["delete_name"], extra["deletable_count"]) == ("kronos_extra.bin", 1)
+        assert entry["deletable_count"] == 1
+
+    @pytest.mark.parametrize("drive", ["there", "gone"])
+    async def test_a_games_answer_offers_no_delete_of_it_and_does_not_count_it(self, machine, drive):
+        await self._recorded_elsewhere(machine)
+        if drive == "gone":
+            machine.tender.rename(machine.tender.parent / "unmounted")
+
+        answer = await machine.service.check_platform_bios("saturn", "saturn")
+
+        held = [row for row in _rows(answer) if row["store_file"] == "sega_101.bin"]
+        assert held
+        assert {(row["delete_name"], row["deletable_count"]) for row in held} == {(None, 0)}
+        assert answer["deletable_count"] == 0
+
+    async def test_a_row_beside_an_older_download_of_it_offers_the_delete_of_that_download_alone(self, machine):
+        await self._recorded_elsewhere(machine)
+        self._older_download(machine, machine.bios / "sega_101.bin")
+
+        entry = (await machine.service.get_platform_firmware_status("saturn", "saturn"))["platform"]
+
+        held = [row for row in _rows(entry) if row["store_file"] == "sega_101.bin"]
+        assert {(row["delete_name"], row["deletable_count"]) for row in held} == {("sega_101.bin", 1)}
+        assert entry["deletable_count"] == 1
+
+    async def test_a_download_of_the_file_is_refused_with_the_reason_and_writes_nothing(self, machine):
+        elsewhere = await self._recorded_elsewhere(machine)
+        prepared = machine.folder.prepared
+
+        with pytest.raises(Refused) as refused:
+            await machine.service.download_platform_firmware_file("saturn", "saturn", "sega_101.bin")
+
+        assert refused.value.reason == "folder_unreachable"
+        assert refused.value.message == self._not_current(machine, elsewhere)
+        assert refused.value.details == {"folder": str(machine.tender), "state": FOLDER_NOT_CURRENT}
+        assert machine.folder.prepared == prepared
+        assert machine.romm.downloads == [1]
+        assert not (elsewhere / "bios").exists()
+        assert [s.folder for s in machine.uow.firmware_store.iter_all()] == [str(machine.tender)]
+
+    async def test_download_all_passes_over_it_with_the_reason_and_fetches_and_links_the_rest(self, machine):
+        _saturn(machine)
+        machine.resolver.declare(
+            "kronos_extra.bin",
+            required_by=[_KRONOS],
+            place=str(machine.bios / "kronos" / "kronos_extra.bin"),
+            identity_md5=_md5(b"kronos only"),
+            identity_kind=IDENTITY_FILE,
+        )
+        machine.romm.add(1, "saturn", "a_first.bin", b"first")
+        machine.romm.add(2, "saturn", "sega_101.bin", _SATURN)
+        machine.romm.add(3, "saturn", "kronos_extra.bin", b"kronos only")
+        await machine.service.download_platform_firmware_file("saturn", "saturn", "sega_101.bin")
+        elsewhere = machine.tender.parent / "SD" / "Tender"
+        elsewhere.mkdir(parents=True)
+        machine.folder.named = elsewhere
+
+        result = await machine.service.download_all_firmware("saturn", "saturn")
+
+        assert result["downloaded"] == 2
+        assert result["failed"] == ["sega_101.bin"]
+        assert result["message"] == (
+            "Downloaded 2 firmware files (1 failed: sega_101.bin). "
+            f"Left sega_101.bin where it is: {self._not_current(machine, elsewhere)}"
+        )
+        assert machine.romm.downloads == [2, 1, 3]
+        assert (elsewhere / "bios" / "saturn" / "a_first.bin").read_bytes() == b"first"
+        assert os.readlink(machine.bios / "kronos" / "kronos_extra.bin") == str(
+            elsewhere / "bios" / "saturn" / "kronos_extra.bin"
+        )
+        assert not (elsewhere / "bios" / "saturn" / "sega_101.bin").exists()
+        assert os.readlink(machine.bios / "saturn_bios.bin") == str(machine.store_path("saturn", "sega_101.bin"))
+        assert machine.uow.firmware_store.get("saturn", "sega_101.bin").folder == str(machine.tender)
+
+    async def test_a_replace_with_the_file_is_refused_and_leaves_the_file_in_the_way(self, machine):
+        place = TestReplacingAWrongFile()._wrong(machine)
+        await machine.service.download_platform_firmware_file("saturn", "saturn", "sega_101.bin")
+        elsewhere = machine.tender.parent / "SD" / "Tender"
+        elsewhere.mkdir(parents=True)
+        machine.folder.named = elsewhere
+
+        with pytest.raises(Refused) as refused:
+            await machine.service.replace_bios_file("saturn", "saturn", str(place))
+
+        assert refused.value.message == self._not_current(machine, elsewhere)
+        assert place.read_bytes() == b"a wrong image"
+        assert not (machine.data / "backups").exists()
+        assert not (elsewhere / "bios").exists()
+
+    async def test_bringing_the_links_up_to_date_keeps_its_links_while_its_drive_is_gone(self, machine):
+        await self._recorded_elsewhere(machine)
+        links = machine.links()
+        assert set(links) == {str(machine.bios / "saturn_bios.bin"), str(machine.bios / "kronos" / "saturn_bios.bin")}
+        machine.tender.rename(machine.tender.parent / "unmounted")
+
+        await machine.service.update_bios_links("saturn", "saturn")
+
+        assert machine.links() == links
+        for place, link in links.items():
+            assert os.readlink(place) == link.target
+
+    async def test_bringing_the_links_up_to_date_places_no_new_link_to_it_while_its_drive_is_there(self, machine):
+        await self._recorded_elsewhere(machine)
+        kronos = str(machine.bios / "kronos" / "saturn_bios.bin")
+        os.remove(kronos)
+        machine.uow.firmware_links.delete(kronos)
+
+        await machine.service.update_bios_links("saturn", "saturn")
+
+        assert not os.path.lexists(kronos)
+        assert list(machine.links()) == [str(machine.bios / "saturn_bios.bin")]
+
+    async def test_a_row_whose_place_gets_no_link_to_it_names_the_folder_it_is_recorded_under(self, machine):
+        await self._recorded_elsewhere(machine)
+        kronos = str(machine.bios / "kronos" / "saturn_bios.bin")
+        os.remove(kronos)
+        machine.uow.firmware_links.delete(kronos)
+
+        await machine.service.update_bios_links("saturn", "saturn")
+        entry = (await machine.service.get_platform_firmware_status("saturn", "saturn"))["platform"]
+
+        rows = _rows(entry)
+        by_emulator = {row["declared_by"]: row for row in rows}
+        assert by_emulator[_KRONOS]["place_refusal"] == {
+            "reason": "folder_not_current",
+            "folder": str(machine.tender),
+            "source": "retrodeck",
+        }
+        assert by_emulator[_KRONOS]["replace_offered"] is False
+        assert not os.path.lexists(kronos)
+        assert (by_emulator[_YABA]["place_refusal"], by_emulator[_YABA]["link"]) == (None, "linked")
+
+    async def test_while_its_drive_is_gone_every_row_wanting_it_names_the_folder_and_holds_its_copy(self, machine):
+        await self._recorded_elsewhere(machine)
+        kronos = str(machine.bios / "kronos" / "saturn_bios.bin")
+        os.remove(kronos)
+        machine.uow.firmware_links.delete(kronos)
+        machine.tender.rename(machine.tender.parent / "unmounted")
+
+        entry = (await machine.service.get_platform_firmware_status("saturn", "saturn"))["platform"]
+
+        rows = _rows(entry)
+        by_emulator = {row["declared_by"]: row for row in rows}
+        for emulator in (_YABA, _KRONOS):
+            # The store copy on the row is what keeps the panel from offering its Download (`isFetchable`).
+            assert (by_emulator[emulator]["store_file"], by_emulator[emulator]["link"]) == (
+                "sega_101.bin",
+                "not_linked",
+            )
+            assert by_emulator[emulator]["place_refusal"] == {
+                "reason": "folder_not_current",
+                "folder": str(machine.tender),
+                "source": "retrodeck",
+            }
+
+    async def test_while_its_drive_is_gone_download_required_leaves_it_out(self, machine):
+        await self._recorded_elsewhere(machine)
+        kronos = str(machine.bios / "kronos" / "saturn_bios.bin")
+        os.remove(kronos)
+        machine.uow.firmware_links.delete(kronos)
+        machine.tender.rename(machine.tender.parent / "unmounted")
+
+        result = await machine.service.download_required_firmware("saturn", "saturn", emulator=_KRONOS)
+
+        assert (result["downloaded"], result["failed"]) == (0, [])
+        assert machine.romm.downloads == [1]
+        assert not os.path.lexists(kronos)
+
+    @pytest.mark.parametrize("on_server", [True, False])
+    async def test_while_its_drive_is_gone_a_copy_that_fills_no_requirement_keeps_its_row(self, machine, on_server):
+        machine.romm.add(2, "saturn", "extra.bin", b"x")
+        await self._recorded_elsewhere(machine)
+        machine.tender.rename(machine.tender.parent / "unmounted")
+        if not on_server:
+            del machine.romm.files[2]
+
+        entry = (await machine.service.get_platform_firmware_status("saturn", "saturn"))["platform"]
+
+        (row,) = [f for f in entry["files"] if f["file_name"] == "extra.bin"]
+        assert (row["store_file"], row["on_server"]) == ("extra.bin", on_server)
+
+    @pytest.mark.parametrize("drive", ["there", "gone"])
+    async def test_a_folder_rows_free_place_names_the_folder_it_is_recorded_under(self, machine, drive):
+        folder = machine.bios / "pcsx2" / "bios"
+        folder.mkdir(parents=True)
+        machine.core_info.options = [libretro_option("pcsx2_libretro", "LRPS2")]
+        machine.resolver.declare(
+            "bios",
+            required_by=["pcsx2_libretro.so"],
+            place=str(folder),
+            relative_path="pcsx2/bios",
+            declares_directory=True,
+            folder_md5s=frozenset({_md5(b"usa")}),
+        )
+        machine.romm.add(1, "ps2", "SCPH-39001.bin", b"usa")
+        await machine.service.download_all_firmware("ps2", "ps2")
+        place = str(folder / "SCPH-39001.bin")
+        os.remove(place)
+        machine.uow.firmware_links.delete(place)
+        elsewhere = machine.tender.parent / "SD" / "Tender"
+        elsewhere.mkdir(parents=True)
+        machine.folder.named = elsewhere
+        if drive == "gone":
+            machine.tender.rename(machine.tender.parent / "unmounted")
+
+        await machine.service.update_bios_links("ps2", "ps2")
+        entry = (await machine.service.get_platform_firmware_status("ps2", "ps2"))["platform"]
+
+        (row,) = [f for f in entry["files"] if f["in_folder"] == "pcsx2/bios"]
+        assert row["place_refusal"] == {
+            "reason": "folder_not_current",
+            "folder": str(machine.tender),
+            "source": "retrodeck",
+        }
+        assert row["store_file"] == "SCPH-39001.bin"
+        assert not os.path.lexists(place)
+        assert machine.links() == {}
+
+    async def test_the_named_folder_that_cannot_be_reached_holds_back_nothing_the_folder_rule_refuses_first(
+        self, machine
+    ):
+        _saturn(machine)
+        machine.romm.add(1, "saturn", "sega_101.bin", _SATURN)
+        await machine.service.download_all_firmware("saturn", "saturn")
+        machine.folder.unreachable = Refused("folder_unreachable", "Tender's folder cannot be reached.")
+
+        outcome = machine.store.do_remove("saturn", None)
+
+        assert (outcome.deleted, outcome.held_back) == (1, [])
 
 
 class TestIdentifying:

@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Hashable, Mapping
 
     from domain.emulator_sources import SourcesReading
+    from domain.platform_system import SystemArgument
 
 
 def source_roots(answer: Any) -> SourceRoots:
@@ -157,19 +158,19 @@ class DetectedSourcesReading:
         """The kind of :attr:`answering`, or ``None``."""
         return self._answering.kind if self._answering is not None else None
 
-    def answering_for(self, system: str) -> ArrangedSource | None:
+    def answering_for(self, system: SystemArgument) -> ArrangedSource | None:
         """The source a question about one of *system*'s games goes to, or ``None`` where none answers."""
         return self.remember(
             ("answering_for", system),
             lambda: answering_source_for(self._sources, lambda kind: self._listing(kind, system)),
         )
 
-    def answering_kind_for(self, system: str | None) -> str | None:
+    def answering_kind_for(self, system: SystemArgument | None) -> str | None:
         """The kind of :meth:`answering_for` *system*, or of :attr:`answering` without one; or ``None``."""
         source = self._answering if system is None else self.answering_for(system)
         return source.kind if source is not None else None
 
-    def switched_off_starting_for(self, system: str | None) -> str | None:
+    def switched_off_starting_for(self, system: SystemArgument | None) -> str | None:
         """The kind of the switched-off source that would start a *system* game, or ``None``.
 
         :func:`domain.emulator_sources.switched_off_starting_source`, asked for
@@ -183,7 +184,7 @@ class DetectedSourcesReading:
         """Why no source answers: ``no_source`` or ``switched_off``."""
         return no_answering_source_reason(self._sources)
 
-    def answering_installation(self, system: str | None = None) -> Any | None:
+    def answering_installation(self, system: SystemArgument | None = None) -> Any | None:
         """The resolver's handle for :meth:`answering_for` *system*, or for :attr:`answering` without one.
 
         ``None`` where no source answers.
@@ -191,7 +192,7 @@ class DetectedSourcesReading:
         kind = self.answering_kind_for(system)
         return self._installations[kind] if kind is not None else None
 
-    def _listing(self, kind: str, system: str) -> SystemListing:
+    def _listing(self, kind: str, system: SystemArgument) -> SystemListing:
         """How the source of *kind* lists *system*: read off its catalogue's entries, once per reading.
 
         A catalogue that raised, or that answered with one of the catalogue
@@ -383,7 +384,7 @@ def _finding(issue: Any) -> SourceFinding:
     its candidates one path per line.
     """
     if issue.code == HEALTH_ISSUE_APPIMAGE_AMBIGUOUS:
-        candidates = issue.data.get("candidates", ())
+        candidates = issue.data.get("appimages", ())
         return SourceFinding(code=SEVERAL_APPIMAGES, data={"candidates": "\n".join(str(path) for path in candidates)})
     return SourceFinding(code=issue.code, data={str(key): str(value) for key, value in issue.data.items()})
 
@@ -395,9 +396,11 @@ def _rom_folders_of(installation: Any) -> SourceRomFolders:
         path = source_roots(installation.roots()).root(ROOT_ROMS).path
         rom_root = os.path.realpath(path) if path else None
     system_folders: list[tuple[str, str]] = []
-    # One question for every system: the catalogue is read once, not once per system.
+    # One question for every system: the catalogue is read once, not once per
+    # system. A system is named by its pair's key, the name a sentence shows.
     for entry in installation.rom_locations().placements:
         folder = entry.placement.dir
         if folder:
-            system_folders.append((entry.system, os.path.realpath(folder)))
+            _, key = entry.system
+            system_folders.append((key, os.path.realpath(folder)))
     return SourceRomFolders(kind=installation.kind, rom_root=rom_root, system_folders=tuple(system_folders))

@@ -10,8 +10,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from services.saves._messages import RUNNING_SKIPPED_ONE, RUNNING_SKIPPED_SEVERAL
 from services.saves._refusals import game_running
 from services.saves._sync_stop import SyncStop
+from services.saves.sync_engine._result_message import joined_names
 
 if TYPE_CHECKING:
     import asyncio
@@ -38,8 +40,9 @@ class RunningGameGuard:
         self._loop = loop
 
     async def is_running(self, rom_id: int) -> bool:
-        """Whether Steam lists *rom_id*'s shortcut as running right now."""
-        return rom_id in await self._running_rom_ids()
+        """Whether Steam lists *rom_id*'s shortcut as running right now; not where no reading could be taken."""
+        running = await self._running_rom_ids()
+        return running is not None and rom_id in running
 
     async def name_of(self, rom_id: int) -> str:
         """The name a sentence calls *rom_id*'s game by."""
@@ -112,5 +115,5 @@ class RunningSkips:
             return message
         names = [name for _rom_id, name in self.skipped]
         if len(names) == 1:
-            return f"{message}; {names[0]} was skipped because it is running"
-        return f"{message}; {', '.join(names[:-1])} and {names[-1]} were skipped because they are running"
+            return f"{message}; {RUNNING_SKIPPED_ONE.format(name=names[0])}"
+        return f"{message}; {RUNNING_SKIPPED_SEVERAL.format(names=joined_names(names))}"

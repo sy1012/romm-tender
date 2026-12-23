@@ -1,6 +1,7 @@
 ---
 status: accepted
 decided: 2026-11-18
+updated: 2026-12-22
 ---
 
 # A PS3 package is installed into RPCS3 and its download deleted; the install record points at the installed title
@@ -33,8 +34,9 @@ of it, so the boot file standing afterwards is the one sign the game installed.
    the host spells it (for Tender's own checks and the save answer), and a new column, `package_boot_file`, the boot
    file as the emulator spells it, which a start asks with. That column being set is what says the install was made so;
    nothing is inferred from a path.
-5. **The launch verdict of such a game is not held to the system's accept-list**: an entry refused by the list alone
-   starts it as far as Tender asks, and the launch command decides.
+5. **The launch verdict of such a game is not held to the system's accept-list**: since emu-atlas 0.36 the list refuses
+   nothing, it only adds a statement that the frontend would not list the file, and Tender leaves that statement out for
+   such a game.
 6. **Uninstall removes the title's folder, under the panel's confirmation, bounded by the drive's `game` folder** it
    lies in — never the drive's user folders, where the saves lie. Removed-game cleanup measures, captures and removes it
    under the same bound. The title is re-installable from RomM, so it takes the confirm leg.

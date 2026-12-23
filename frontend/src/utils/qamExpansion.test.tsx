@@ -1,5 +1,5 @@
 /**
- * qamExpansion tests — the levers that widen the QAM panel, and the four
+ * qamExpansion tests — the two levers that widen the QAM panel, and the four
  * paths that have to clear them again.
  *
  * The levers themselves are Steam internals that happy-dom cannot show: no
@@ -10,18 +10,21 @@
  *
  * `quickAccessMenuClasses` is read once at module scope (the probe answers the
  * same value for the process), so each test loads a fresh copy of the module
- * through `loadQamExpansion` with the probe value it wants.
+ * through `loadQamExpansion` with the probe value it wants, on a client that
+ * uses the classes it says.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { render, act } from "@testing-library/react";
 import { useRef, useSyncExternalStore, type FC } from "react";
 
+import type { QamWidthInstall } from "./qamWidthPatch";
+
 // --- The QAM's own visibility, backed by a store the tests flip. It keeps its
 // own stub rather than taking test-setup.ts's, whose `() => true` cannot drive
-// the clear-on-close path. The module under test has two first-party imports
-// and both are mocked here — this one and deckyUiInternals — so nothing in this
-// graph reaches @decky/ui.
+// the clear-on-close path. Every first-party import of the module under test
+// that reaches Steam is mocked here — this one, installQamWidthPatch,
+// deckyUiInternals and steamScopes — so nothing in this graph reaches @decky/ui.
 let qamVisible = true;
 const visibilityListeners = new Set<() => void>();
 const subscribeVisibility = (onChange: () => void) => {
@@ -35,34 +38,31 @@ vi.mock("./quickAccessVisible", () => ({
   useQuickAccessVisible: () => useSyncExternalStore(subscribeVisibility, () => qamVisible),
 }));
 
+// The install of the wrapper on Steam's QAM host reaches Steam's live tree;
+// here only what the page does around it is watched.
+const installQamWidthPatch = vi.hoisted(() => vi.fn((): QamWidthInstall => "wrapped"));
+vi.mock("./installQamWidthPatch", () => ({ installQamWidthPatch }));
+
 const ACTIVE_TAB_CLASS = "ActiveTab_hash";
 const TAB_PANEL_CLASS = "TabGroupPanel_hash";
-const VIEW_PLACEHOLDER_CLASS = "ViewPlaceholder_hash";
-const EXPANDED_CLASS = "Expanded_hash";
-const PROBE_CLASSES = {
-  ActiveTab: ACTIVE_TAB_CLASS,
-  TabGroupPanel: TAB_PANEL_CLASS,
-  ViewPlaceholder: VIEW_PLACEHOLDER_CLASS,
-  Expanded: EXPANDED_CLASS,
-};
+const PROBE_CLASSES = { ActiveTab: ACTIVE_TAB_CLASS, TabGroupPanel: TAB_PANEL_CLASS };
 
 type QamExpansion = typeof import("./qamExpansion");
 
 /**
- * A fresh copy of the module with `classes` as the webpack probe's answer.
+ * A fresh copy of the module with `classes` as the search's answer.
  * `vi.doMock` rather than a hoisted `vi.mock`: the hoisted factory's result is
  * cached for the file, so both probe outcomes could not be exercised in one run.
  */
 async function loadQamExpansion(
   classes: Record<string, string> | undefined,
-  sp: Window | null = window,
+  inSteam: readonly string[] = Object.values(PROBE_CLASSES),
 ): Promise<QamExpansion> {
   vi.resetModules();
-  vi.doMock("./deckyUiInternals", () => ({
-    quickAccessMenuClasses: classes,
-    Tabs: undefined,
-    findSP: () => sp ?? undefined,
+  vi.doMock("./steamScopes", () => ({
+    classInUse: (name: string | undefined) => (name !== undefined && inSteam.includes(name) ? name : undefined),
   }));
+  vi.doMock("./deckyUiInternals", () => ({ quickAccessMenuClasses: classes, Tabs: undefined }));
   return await import("./qamExpansion");
 }
 
@@ -104,14 +104,6 @@ function renderWidePage(mod: QamExpansion, host: HTMLElement) {
     return <div ref={rootRef} className={mod.WIDE_ROOT_CLASS} />;
   };
   return render(<Page />, { container: host });
-}
-
-/** Steam's QAM placeholder in its main window, which the main window's own render owns the classes of. */
-function mountPlaceholder(...classes: string[]): HTMLElement {
-  const placeholder = document.createElement("div");
-  placeholder.className = [VIEW_PLACEHOLDER_CLASS, ...classes].join(" ");
-  document.body.appendChild(placeholder);
-  return placeholder;
 }
 
 /** Every stylesheet in `doc` carrying the wide-page rule. */
@@ -161,6 +153,8 @@ describe("useWideQamPanel", () => {
   beforeEach(() => {
     qamVisible = true;
     visibilityListeners.clear();
+    installQamWidthPatch.mockReset();
+    installQamWidthPatch.mockReturnValue("wrapped");
     post = vi.spyOn(window, "postMessage").mockImplementation(() => {});
   });
 
@@ -168,6 +162,62 @@ describe("useWideQamPanel", () => {
     vi.restoreAllMocks();
     document.body.replaceChildren();
     document.head.replaceChildren();
+  });
+
+  it("installs the wrapper on Steam's QAM host on mount and still posts the expand message", async () => {
+    const mod = await loadQamExpansion(PROBE_CLASSES);
+    const { host } = mountQamDom();
+
+    renderWidePage(mod, host);
+
+    expect(installQamWidthPatch).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls).toEqual([[{ message: "QamFriendsExpanded" }, window.origin]]);
+  });
+
+  it("still posts the expand message and lifts the cap where the install wrapped nothing", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    installQamWidthPatch.mockReturnValue("no-host");
+    const mod = await loadQamExpansion(PROBE_CLASSES);
+    const { host } = mountQamDom();
+
+    renderWidePage(mod, host);
+
+    expect(post.mock.calls).toEqual([[{ message: "QamFriendsExpanded" }, window.origin]]);
+    expect(wideStyles(mod.WIDE_ROOT_CLASS)).toHaveLength(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("still posts the expand message and lifts the cap where the install throws", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    installQamWidthPatch.mockImplementation(() => {
+      throw new Error("no fiber");
+    });
+    const mod = await loadQamExpansion(PROBE_CLASSES);
+    const { host } = mountQamDom();
+
+    renderWidePage(mod, host);
+
+    expect(post.mock.calls).toEqual([[{ message: "QamFriendsExpanded" }, window.origin]]);
+    expect(wideStyles(mod.WIDE_ROOT_CLASS)).toHaveLength(1);
+    expect((warn.mock.calls[0]?.[1] as Error | undefined)?.message).toBe("no fiber");
+  });
+
+  it("tries the install again the next time the page widens after one that wrapped nothing", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    installQamWidthPatch.mockReturnValueOnce("no-host");
+    const mod = await loadQamExpansion(PROBE_CLASSES);
+    const { host, panelParent } = mountQamDom();
+    renderWidePage(mod, host);
+
+    await act(async () => {
+      panelParent.classList.remove(ACTIVE_TAB_CLASS);
+    });
+    await act(async () => {
+      panelParent.classList.add(ACTIVE_TAB_CLASS);
+    });
+
+    expect(installQamWidthPatch).toHaveBeenCalledTimes(2);
+    expect(lastMessage()).toBe("QamFriendsExpanded");
   });
 
   it("expands and injects the rule while the page is mounted", async () => {
@@ -337,9 +387,13 @@ describe("useWideQamPanel", () => {
     expect(css).toContain("padding-bottom: 0");
   });
 
-  it("falls back to the panel's id prefix when the probe is undefined", async () => {
-    const mod = await loadQamExpansion(undefined);
-    const { host } = mountQamDom();
+  it.each([
+    ["the package names no class", undefined],
+    ["the running client no longer uses the class", PROBE_CLASSES],
+  ])("falls back to the panel's id prefix where %s", async (_why, classes) => {
+    const mod = await loadQamExpansion(classes, []);
+    const { host, panelParent } = mountQamDom();
+    panelParent.className = "newer";
     renderWidePage(mod, host);
 
     const css = wideStyles(mod.WIDE_ROOT_CLASS)[0]?.textContent ?? "";
@@ -348,74 +402,5 @@ describe("useWideQamPanel", () => {
     // Nothing names the active-tab class either, so the tab question cannot be
     // asked — the page still expands rather than staying permanently narrow.
     expect(lastMessage()).toBe("QamFriendsExpanded");
-  });
-
-  describe("Steam's own Expanded class on the QAM placeholder", () => {
-    it("slides the placeholder open while the page is mounted, and back on unmount", async () => {
-      const mod = await loadQamExpansion(PROBE_CLASSES);
-      const placeholder = mountPlaceholder();
-      const { host } = mountQamDom();
-
-      const { unmount } = renderWidePage(mod, host);
-      expect(placeholder.classList.contains(EXPANDED_CLASS)).toBe(true);
-
-      unmount();
-      expect(placeholder.classList.contains(EXPANDED_CLASS)).toBe(false);
-    });
-
-    it("puts the class back when Steam's render takes it away while the page holds it", async () => {
-      const mod = await loadQamExpansion(PROBE_CLASSES);
-      const placeholder = mountPlaceholder();
-      const { host } = mountQamDom();
-      renderWidePage(mod, host);
-
-      await act(async () => {
-        placeholder.className = VIEW_PLACEHOLDER_CLASS;
-      });
-
-      expect(placeholder.classList.contains(EXPANDED_CLASS)).toBe(true);
-    });
-
-    it("lets it go when the QAM tab stops being active, and stops putting it back", async () => {
-      const mod = await loadQamExpansion(PROBE_CLASSES);
-      const placeholder = mountPlaceholder();
-      const { host, panelParent } = mountQamDom();
-      renderWidePage(mod, host);
-
-      await act(async () => {
-        panelParent.classList.remove(ACTIVE_TAB_CLASS);
-      });
-      expect(placeholder.classList.contains(EXPANDED_CLASS)).toBe(false);
-
-      await act(async () => {
-        placeholder.className = VIEW_PLACEHOLDER_CLASS;
-      });
-      expect(placeholder.classList.contains(EXPANDED_CLASS)).toBe(false);
-    });
-
-    it("leaves a class Steam put there itself where it found it", async () => {
-      const mod = await loadQamExpansion(PROBE_CLASSES);
-      const placeholder = mountPlaceholder(EXPANDED_CLASS);
-      const { host } = mountQamDom();
-
-      const { unmount } = renderWidePage(mod, host);
-      unmount();
-
-      expect(placeholder.classList.contains(EXPANDED_CLASS)).toBe(true);
-    });
-
-    it.each([
-      ["the class map names neither class", { ActiveTab: ACTIVE_TAB_CLASS, TabGroupPanel: TAB_PANEL_CLASS }, window],
-      ["Steam's main window cannot be found", PROBE_CLASSES, null],
-    ])("still sends the message when %s", async (_case, classes, sp) => {
-      const mod = await loadQamExpansion(classes, sp);
-      const placeholder = mountPlaceholder();
-      const { host } = mountQamDom();
-
-      renderWidePage(mod, host);
-
-      expect(lastMessage()).toBe("QamFriendsExpanded");
-      expect(placeholder.classList.contains(EXPANDED_CLASS)).toBe(false);
-    });
   });
 });

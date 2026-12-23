@@ -26,7 +26,7 @@ from fakes.running_loop import running_loop
 from adapters.emulator_sources import EmulatorSourcesAdapter
 from domain.refusal import DomainRefused
 from domain.rom import Rom
-from domain.rom_install import RomInstall
+from domain.rom_install import InstallOrigin, RomInstall
 from lib.errors import Refused
 from services.emulator_sources import EmulatorSourcesService, EmulatorSourcesServiceConfig
 
@@ -68,7 +68,7 @@ class _Installation:
 
     def systems(self) -> SystemsAnswer:
         caveats = (Caveat(CAVEAT_EMULATOR_CATALOGUE_SEALED, "prose"),) if self._sealed else ()
-        return SystemsAnswer(systems=("gba",), caveats=caveats)
+        return SystemsAnswer(systems=(("esde", "gba"),), caveats=caveats)
 
 
 class _Rig:
@@ -117,6 +117,7 @@ class _Rig:
                 platform_slug=system,
                 system=system,
                 installed_at="2026-11-17T00:00:00Z",
+                origin=InstallOrigin.DOWNLOADED,
             )
         )
 

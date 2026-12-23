@@ -49,6 +49,7 @@ _ENTRY_KEYS = {
     "emulators",
     "emulator_data_available",
     "emulator_data_reason",
+    "emulator_data_system",
     "emulator_source",
     "platform_system",
     "deletable_count",
@@ -80,11 +81,10 @@ _ENTRY_KEYS = {
     "content_search",
     # Not in a5777746: one entry per emulator the resolver answered for.
     "emulator_tabs",
-    # Why a download here lands in Tender's firmware store only, where the
-    # replaced files go, and the platform's store files.
+    # Why a download here lands in Tender's firmware store only, and where the
+    # replaced files go.
     "store_only",
     "backup_root",
-    "store_files",
 }
 
 # And every key a row carried: the server's own fields, the destination and its

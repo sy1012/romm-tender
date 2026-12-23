@@ -100,6 +100,7 @@ const GBA_CORE_INFO: CoreInfo = coreInfoFixture({
   emulators: [MGBA],
   emulator_data_available: true,
   emulator_data_reason: null,
+  emulator_data_system: null,
   emulator_source: { kind: "retrodeck", starts_games: true },
   platform_system: null,
   active_core: MGBA.emulator,
@@ -113,6 +114,7 @@ function coreInfo(overrides: Partial<SystemCoreInfo> = {}): SystemCoreInfo {
     emulators: [MGBA, VBA],
     emulator_data_available: true,
     emulator_data_reason: null,
+    emulator_data_system: null,
     emulator_source: { kind: "retrodeck", starts_games: true },
     platform_system: null,
     active_core_label: "mGBA",
@@ -170,6 +172,7 @@ function firmwarePlatform(
     ratio_local_count: 0,
     deletable_count: 0,
     emulator_data_reason: null,
+    emulator_data_system: null,
     emulator_source: { kind: "retrodeck", starts_games: true },
     platform_system: null,
     locating: "by-name",
@@ -820,7 +823,7 @@ describe("Library › Platforms", () => {
       );
     });
 
-    it("toggles a platform optimistically through its own id", async () => {
+    it("toggles a platform optimistically through its own folder", async () => {
       const { container } = render(<LibraryPage onBack={vi.fn()} />);
       await flushAsync();
 
@@ -830,7 +833,7 @@ describe("Library › Platforms", () => {
         await Promise.resolve();
       });
 
-      expect(vi.mocked(backend.savePlatformSync)).toHaveBeenCalledWith(1, false);
+      expect(vi.mocked(backend.savePlatformSync)).toHaveBeenCalledWith("gba", false);
       expect(toggle.checked).toBe(false);
     });
 
@@ -972,6 +975,21 @@ describe("Library › Platforms", () => {
       await flushAsync();
 
       expect(container.textContent).toContain("Could not read your platforms");
+    });
+
+    it("says RomM's platform list could not be read, not the connection, when RomM answered with one it cannot", async () => {
+      vi.mocked(backend.getPlatforms).mockResolvedValue({
+        success: false,
+        platforms: [],
+        reason: "platform_listing_unreadable",
+      });
+      const { container } = render(<LibraryPage onBack={vi.fn()} />);
+      await flushAsync();
+
+      expect(container.textContent).toContain(
+        "RomM answered, but its platform list could not be read. Check your platforms in RomM and open the page again.",
+      );
+      expect(container.textContent).not.toContain("Check the connection to RomM");
     });
 
     it("says so when the platform read throws", async () => {
@@ -1262,7 +1280,16 @@ describe("Library › Platforms", () => {
 
     it("keeps every part of that line on one line, so it wraps only between parts", async () => {
       vi.mocked(backend.getSystemCoreInfo).mockResolvedValue(
-        coreInfo({ platform_system: { state: "found", source: "retrodeck", system: "gba", platform: "GBA" } }),
+        coreInfo({
+          platform_system: {
+            state: "found",
+            source: "retrodeck",
+            systems: ["gba"],
+            platform: "GBA",
+            slug: "gba",
+            folder: "gba",
+          },
+        }),
       );
       const { container } = render(<LibraryPage onBack={vi.fn()} />);
       await flushAsync();
@@ -1326,7 +1353,16 @@ describe("Library › Platforms", () => {
 
     it("names no system while one is found", async () => {
       vi.mocked(backend.getSystemCoreInfo).mockResolvedValue(
-        coreInfo({ platform_system: { state: "found", source: "retrodeck", system: "gba", platform: "GBA" } }),
+        coreInfo({
+          platform_system: {
+            state: "found",
+            source: "retrodeck",
+            systems: ["gba"],
+            platform: "GBA",
+            slug: "gba",
+            folder: "gba",
+          },
+        }),
       );
       const { container } = render(<LibraryPage onBack={vi.fn()} />);
       await flushAsync();
@@ -1342,7 +1378,15 @@ describe("Library › Platforms", () => {
           emulators: [],
           emulator_data_available: false,
           emulator_data_reason: "no_platform_system",
-          platform_system: { state: "no_system", source: "retrodeck", system: null, platform: "Game Boy Advance" },
+          emulator_data_system: null,
+          platform_system: {
+            state: "no_system",
+            source: "retrodeck",
+            systems: [],
+            platform: "Game Boy Advance",
+            slug: "gba",
+            folder: "gba",
+          },
           active_core_label: null,
         }),
       );
@@ -1361,6 +1405,7 @@ describe("Library › Platforms", () => {
           emulators: [],
           emulator_data_available: false,
           emulator_data_reason: "server_unreachable",
+          emulator_data_system: null,
           platform_system: null,
           active_core_label: null,
         }),
@@ -1373,12 +1418,13 @@ describe("Library › Platforms", () => {
       );
     });
 
-    it("says RomM did not give the platform's ids where it refused them", async () => {
+    it("says RomM did not give its list of platforms where it refused it", async () => {
       vi.mocked(backend.getSystemCoreInfo).mockResolvedValue(
         coreInfo({
           emulators: [],
           emulator_data_available: false,
           emulator_data_reason: "auth_failed",
+          emulator_data_system: null,
           platform_system: null,
           active_core_label: null,
         }),
@@ -1387,7 +1433,7 @@ describe("Library › Platforms", () => {
       await flushAsync();
 
       expect(container.textContent).toContain(
-        "RomM did not give this platform's ids, so Tender does not know its system yet.",
+        "RomM did not give its list of platforms, so Tender does not know this platform's system yet.",
       );
       expect(container.textContent).not.toContain("emulator list is not established");
     });
@@ -1398,7 +1444,15 @@ describe("Library › Platforms", () => {
           emulators: [],
           emulator_data_available: false,
           emulator_data_reason: "platform_system_off",
-          platform_system: { state: "switched_off", source: "retrodeck", system: "gbaoff", platform: "GBA" },
+          emulator_data_system: null,
+          platform_system: {
+            state: "switched_off",
+            source: "retrodeck",
+            systems: ["gbaoff"],
+            platform: "GBA",
+            slug: "gba",
+            folder: "gba",
+          },
           active_core_label: null,
         }),
       );
@@ -1433,6 +1487,18 @@ describe("Library › Platforms", () => {
       await flushAsync();
 
       expect(countTexts(container)).toEqual(["12 versions on RomM", "3 versions in Steam"]);
+    });
+
+    it("leaves out the count on RomM where RomM sent no number for it", async () => {
+      vi.mocked(backend.getPlatforms).mockResolvedValue({ success: true, platforms: [platform({ rom_count: null })] });
+      vi.mocked(backend.getRegistryPlatforms).mockResolvedValue({
+        platforms: [{ slug: "gba", fs_slug: "gba", name: "GBA", count: 3, reachable_count: 3 }],
+      });
+      const { container } = render(<LibraryPage onBack={vi.fn()} />);
+      await flushAsync();
+
+      expect(countParts(container).map((el) => el.textContent)).toEqual(["3 versions in Steam"]);
+      expect(container.textContent).not.toContain("on RomM");
     });
 
     it("counts a single version in the singular", async () => {
@@ -1876,6 +1942,7 @@ describe("Library › Platforms", () => {
           emulators: [],
           emulator_data_available: false,
           emulator_data_reason: "no_source",
+          emulator_data_system: null,
           emulator_source: null,
           platform_system: null,
           active_core_label: null,
@@ -1903,6 +1970,7 @@ describe("Library › Platforms", () => {
           emulators: [],
           emulator_data_available: false,
           emulator_data_reason: "not_set_up",
+          emulator_data_system: null,
           emulator_source: { kind: "retrodeck", starts_games: true },
           platform_system: null,
           active_core_label: null,
@@ -1972,7 +2040,15 @@ describe("Library › Platforms", () => {
       await flushAsync();
       const gamePage = render(
         <BiosTabWithState
-          biosStatus={{ needs_bios: true, locating: "by-name", required_count: 1, required_downloaded: 0, ...counts }}
+          biosStatus={{
+            platform_system: null,
+            emulator_source: null,
+            needs_bios: true,
+            locating: "by-name",
+            required_count: 1,
+            required_downloaded: 0,
+            ...counts,
+          }}
           biosLevel="missing"
           coreInfo={GBA_CORE_INFO}
         />,
@@ -1996,7 +2072,15 @@ describe("Library › Platforms", () => {
       await flushAsync();
       const gamePage = render(
         <BiosTabWithState
-          biosStatus={{ needs_bios: true, locating: "by-name", required_count: 1, required_downloaded: 0, ...counts }}
+          biosStatus={{
+            platform_system: null,
+            emulator_source: null,
+            needs_bios: true,
+            locating: "by-name",
+            required_count: 1,
+            required_downloaded: 0,
+            ...counts,
+          }}
           biosLevel="missing"
           coreInfo={GBA_CORE_INFO}
         />,
@@ -2613,6 +2697,29 @@ describe("Library › Platforms", () => {
       expect(contentsCells(container)).toContain("—");
     });
 
+    it("says above the BIOS table why downloads stay in the store for a platform of several systems", async () => {
+      mockFirmware([
+        firmwarePlatform({
+          store_only: "platform_systems_several",
+          emulator_source: { kind: "retrodeck", starts_games: true },
+          platform_system: {
+            state: "several",
+            source: "retrodeck",
+            systems: ["gba", "gbah"],
+            platform: "Game Boy Advance",
+            slug: "gba",
+            folder: "gba",
+          },
+        }),
+      ]);
+      const { container } = render(<LibraryPage onBack={vi.fn()} />);
+      await flushAsync();
+
+      expect(container.textContent).toContain(
+        "RetroDECK has several systems for Game Boy Advance (gba, gbah). Downloads are kept in Tender's firmware store and linked into none of them.",
+      );
+    });
+
     it("says no BIOS is chosen for PCSX2 (Standalone) on the answer it really sends", async () => {
       // A packaged card with no rows and an open verdict reads as not read; the
       // resolver's note names why, and the pane says that rather than "nothing".
@@ -3165,7 +3272,7 @@ describe("Library › Platforms", () => {
       });
 
       it("keeps an unestablished verdict and an unestablished need ahead of it", async () => {
-        // The order in `diskMark` is load-bearing: a row nothing could judge is
+        // The order in `biosDiskMark` is load-bearing: a row nothing could judge is
         // `?` whatever the group says, and so is a row no installed emulator
         // could be asked about — both grey, the colour of "not established".
         const container = await renderPlatform([
@@ -6333,7 +6440,7 @@ describe("Library › Platforms › two platforms sharing a slug", () => {
 
     await press(rowToggle(container, "Super Nintendo (snes-hacks)"));
 
-    expect(vi.mocked(backend.savePlatformSync)).toHaveBeenCalledWith(2, false);
+    expect(vi.mocked(backend.savePlatformSync)).toHaveBeenCalledWith("snes-hacks", false);
     expect(rowToggle(container, "Super Nintendo (snes-hacks)").checked).toBe(false);
     expect(rowToggle(container, "Super Nintendo").checked).toBe(true);
   });

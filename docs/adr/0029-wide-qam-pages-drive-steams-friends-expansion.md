@@ -2,8 +2,8 @@
 
 ## Status
 
-**Amended by [ADR-0045](0045-a-wide-page-sets-steams-expanded-class-itself.md)**: the message alone no longer slides the
-menu open under Tender's tab, so a wide page also sets Steam's `Expanded` class itself.
+**Amended by [ADR-0053](0053-a-wrapper-on-steams-render-widens-a-wide-page.md)**: the message alone no longer slides the
+menu open under Tender's tab, so a wrapper on the render of Steam's Quick Access host adds the `Expanded` class.
 
 Accepted. Records the width decision behind [#1809](https://github.com/danielcopper/romm-tender/issues/1809) (the
 panel's target structure), the first step of [#1808](https://github.com/danielcopper/romm-tender/issues/1808) (the QAM
